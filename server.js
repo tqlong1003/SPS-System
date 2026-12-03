@@ -6,72 +6,78 @@ const bcrypt = require('bcrypt')
 const { ObjectId } = require('mongodb')
 
 // ================= PLUGINS =================
+// Đọc dữ liệu form HTML (urlencoded) gửi lên và đưa vào req.body.
 fastify.register(require('@fastify/formbody'))
 
+// Đọc/ghi cookie - dùng để lưu token đăng nhập (JWT) trên trình duyệt.
 fastify.register(require('@fastify/cookie'))
 
-// Nhận file upload (dùng cho nhập sản phẩm từ Excel). Giới hạn 5MB / 1 file.
+// Nhận file upload (dùng cho nhập sản phẩm từ Excel), giới hạn 5MB / 1 file.
 fastify.register(require('@fastify/multipart'), { limits: { fileSize: 5 * 1024 * 1024, files: 1 } })
 const { parseProductsWorkbook, buildProductTemplate } = require('./product_import')
 
+// Ký và kiểm tra token JWT để xác thực người dùng đã đăng nhập.
 fastify.register(require('@fastify/jwt'), {
   secret: 'secret123'
 })
 
+// Kết nối cơ sở dữ liệu MongoDB (database 'company'), truy cập qua fastify.mongo.db.
 fastify.register(require('@fastify/mongodb'), {
   url: 'mongodb://127.0.0.1:27017/company'
 })
 
+// Cấu hình render giao diện bằng template Pug (thư mục views).
 fastify.register(require('@fastify/view'), {
   engine: { pug: require('pug') },
   root: path.join(__dirname, 'views')
 })
 
+// Phục vụ file tĩnh (CSS, JS, ảnh) trong thư mục public qua đường dẫn /public/.
 fastify.register(require('@fastify/static'), {
   root: path.join(__dirname, 'public'),
   prefix: '/public/'
 })
 
 // ================= HẰNG SỐ NGHIỆP VỤ =================
+//Các danh sách hằng số cho ô chọn (dropdown) trên form: hãng, danh mục, loại hàng, loại hoạt động chăm sóc; LOW_STOCK_THRESHOLD là ngưỡng cảnh báo sắp hết hàng.
 const PRODUCT_BRANDS = ['Apple', 'Samsung', 'Xiaomi', 'Oppo', 'Vivo', 'Realme', 'Nokia', 'Khác']
 const PRODUCT_CATEGORIES = ['Điện thoại', 'Máy tính bảng', 'Đồng hồ thông minh', 'Phụ kiện']
 const PRODUCT_TYPES = ['Mới 100% (chính hãng)', 'Like new', 'Cũ đã qua sử dụng', 'Hàng trưng bày']
 const ACTIVITY_TYPES = ['Gọi điện tư vấn', 'Nhắn tin/Zalo', 'Gặp trực tiếp', 'Hỗ trợ bảo hành', 'Khác']
 const LOW_STOCK_THRESHOLD = 5
 
-// Trạng thái công việc nhắc lịch chăm sóc khách hàng (reminders)
+//Hai trạng thái của một lịch nhắc chăm sóc khách: 'Chờ thực hiện' và 'Đã hoàn thành'.
 const REMINDER_STATUSES = ['Chờ thực hiện', 'Đã hoàn thành']
 
-// Lịch chăm sóc sau bán hàng TỰ ĐỘNG tạo khi nhân viên xác nhận đơn (tính từ ngày xác nhận)
+
+// Cấu hình lịch chăm sóc sau bán hàng tự động (7 ngày, 1 tháng) tính từ ngày xác nhận đơn 
 const AFTER_SALES_FOLLOWUPS = [
   { days: 7, label: '7 ngày', prompt: 'hỏi khách dùng máy có ổn không, cần hỗ trợ cài đặt gì không' },
   { days: 30, label: '1 tháng', prompt: 'hỏi mức độ hài lòng, nhắc phụ kiện / quyền lợi bảo hành' }
 ]
-// Tự tạo lịch nhắc khi bảo hành còn <= N ngày sẽ hết hạn
+
+// Cấu hình quét bảo hành sắp hết hạn: nhắc khi còn <= 30 ngày, quét lại mỗi 6 giờ.
 const WARRANTY_EXPIRY_REMIND_DAYS = 30
 // Chu kỳ quét bảo hành sắp hết hạn (ngoài lần quét khi khởi động server)
 const AUTO_REMINDER_SCAN_INTERVAL_MS = 6 * 60 * 60 * 1000
 
-// --- Lịch chăm sóc theo GIAI ĐOẠN vòng đời khách hàng (tự động) ---
-// Mới mua (7 ngày, 1 tháng - AFTER_SALES_FOLLOWUPS) và Bảo hành (còn 30 ngày) đã có ở trên. Thêm:
-//   Đang dùng:       3, 6, 12 tháng sau ngày xác nhận đơn
-//   Tái mua:         máy dùng 18-24 tháng -> nhắc từ mốc 18 tháng
-//   Nguy cơ rời bỏ:  90 ngày không mua / không liên hệ
+// Cấu hình lịch chăm sóc theo giai đoạn vòng đời( tự động): Đang dùng (3/6/12 tháng), Tái mua (từ tháng 18), Nguy cơ rời bỏ (90 ngày không mua/không liên hệ).
 const USING_FOLLOWUPS = [
   { months: 3, label: '3 tháng' },
   { months: 6, label: '6 tháng' },
   { months: 12, label: '1 năm' }
 ]
+// Gợi ý nội dung nhắc nhở cho nhân viên khi tạo lịch chăm sóc theo giai đoạn vòng đời
 const USING_PROMPT = 'hỏi thăm tình trạng sử dụng, gợi ý phụ kiện phù hợp, nhắc vệ sinh / kiểm tra máy định kỳ'
 const REBUY_AFTER_MONTHS = 18
 const REBUY_WINDOW_END_MONTHS = 24
 const REBUY_PROMPT = 'gợi ý đổi máy mới, giới thiệu chương trình thu cũ đổi mới'
 const CHURN_RISK_DAYS = 90
 const CHURN_RISK_PROMPT = 'gọi hỏi thăm khách, gửi ưu đãi để khuyến khích quay lại mua'
-// Lịch theo mốc tháng được tạo NGAY (hiện đủ các mốc tương lai trong danh sách). Với đơn cũ đã qua mốc:
-// vẫn bù nếu mốc mới qua trong N ngày gần đây, quá lâu thì bỏ (tránh tạo hàng loạt lịch quá hạn của đơn cũ)
+// Lịch theo mốc tháng được tạo NGAY (hiện đủ các mốc tương lai trong danh sách). Với đơn cũ đã qua mốc:vẫn bù nếu mốc mới qua trong N ngày gần đây, quá lâu thì bỏ (tránh tạo hàng loạt lịch quá hạn của đơn cũ)
 const LIFECYCLE_CATCHUP_DAYS = 14
-// Nhãn giai đoạn hiển thị ở trang Nhắc lịch (theo trường "source" của reminder)
+
+//  Nhãn + màu hiển thị từng giai đoạn chăm sóc ở trang Nhắc lịch (theo trường source của reminder).
 const REMINDER_STAGES = {
   'after-sales': { label: 'Mới mua', bg: '#e8f0fe', color: '#1a73e8' },
   'using': { label: 'Đang dùng', bg: '#e6f4ea', color: '#137333' },
@@ -80,29 +86,30 @@ const REMINDER_STAGES = {
   'rebuy': { label: 'Tái mua', bg: '#f3e8fd', color: '#7b1fa2' }
 }
 
-// --- Nhân viên (hồ sơ nhân sự - khác với tài khoản đăng nhập "users") ---
-// Chỉ có 1 chức vụ duy nhất cho mọi nhân viên (không phân biệt bán hàng, kỹ thuật, thu ngân, ...)
+// Hằng số của hồ sơ nhân sự: chỉ có 1 chức vụ duy nhất 'Nhân viên' và danh sách giới tính.
 const EMPLOYEE_POSITION = 'Nhân viên'
 const EMPLOYEE_GENDERS = ['Nam', 'Nữ', 'Khác']
 
-// --- Vai trò tài khoản (collection users) ---
+// Vai trò tài khoản: STAFF_ROLES = nội bộ cửa hàng (admin, user); ALL_ROLES = thêm khách hàng.
 const STAFF_ROLES = ['admin', 'user']            // nội bộ cửa hàng
 const ALL_ROLES = ['admin', 'user', 'customer']  // thêm khách hàng
 
 // ================= HELPERS =================
 
+// Thoát các ký tự đặc biệt của regex để tìm kiếm theo từ khóa người dùng gõ không bị lỗi/injection.
 function escapeRegex(text) {
   return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 }
 
-// Tạo regex "chứa" (case-insensitive) từ từ khóa tìm kiếm, trả về null nếu rỗng
+// Tạo regex 'chứa từ khóa' (không phân biệt hoa/thường) dùng cho ô tìm kiếm; từ khóa rỗng trả null.
 function buildContainsRegex(keyword) {
   const trimmed = String(keyword || '').trim()
   if (!trimmed) return null
   return new RegExp(escapeRegex(trimmed), 'i')
 }
 
-// Chuyển chuỗi thành ObjectId hợp lệ, trả về null nếu không hợp lệ
+
+// Chuyển chuỗi/đối tượng bất kỳ thành ObjectId hợp lệ của MongoDB, không hợp lệ trả null.
 function normalizeObjectId(value) {
   if (!value) return null
   if (value instanceof ObjectId) return value
@@ -110,12 +117,14 @@ function normalizeObjectId(value) {
   return ObjectId.isValid(str) ? new ObjectId(str) : null
 }
 
-// Luôn trả về mảng, kể cả khi form chỉ gửi 1 giá trị (không phải mảng)
+
+// Luôn trả về mảng, kể cả khi form chỉ gửi 1 giá trị (ví dụ nhiều dòng sản phẩm trong đơn hàng).
 function toArrayField(value) {
   if (value === undefined || value === null || value === '') return []
   return Array.isArray(value) ? value : [value]
 }
 
+//  Định dạng ngày hiển thị kiểu Việt Nam (dd/mm/yyyy); rỗng thì hiện 'Chưa cập nhật'.
 function formatDate(value) {
   if (!value) return 'Chưa cập nhật'
   const d = new Date(value)
@@ -123,7 +132,7 @@ function formatDate(value) {
   return d.toLocaleDateString('vi-VN')
 }
 
-// Định dạng yyyy-mm-dd cho thuộc tính value của <input type="date">
+// Đổi ngày sang yyyy-mm-dd để gán cho thuộc tính value của <input type='date'>.
 function toDateInputValue(value) {
   if (!value) return ''
   const d = new Date(value)
@@ -131,6 +140,7 @@ function toDateInputValue(value) {
   return d.toISOString().slice(0, 10)
 }
 
+// Tính số ngày từ hôm nay đến một ngày (âm = đã qua) - dùng cho bảo hành, nhắc lịch quá hạn.
 function daysUntil(dateValue) {
   if (!dateValue) return null
   const target = new Date(dateValue)
@@ -141,10 +151,7 @@ function daysUntil(dateValue) {
   return Math.round(diffMs / (1000 * 60 * 60 * 24))
 }
 
-// Trạng thái bảo hành THỰC TẾ, luôn tính từ expiryDate thay vì tin vào giá trị "status" nhập
-// tay (tránh trường hợp phiếu đã hết hạn theo ngày nhưng status vẫn ghi "Còn bảo hành" vì
-// nhân viên quên cập nhật). "Đã bảo hành xong" là trạng thái duy nhất nhân viên cần tự set
-// tay (khi đã xử lý xong 1 lượt bảo hành/sửa chữa cho khách).
+// Tính trạng thái bảo hành THỰC TẾ từ ngày hết hạn (Còn bảo hành / Hết hạn / Đã bảo hành xong), không tin trường status nhập tay.
 function warrantyEffectiveStatus(w) {
   if (w.status === 'Đã bảo hành xong') return 'Đã bảo hành xong'
   const days = daysUntil(w.expiryDate)
@@ -152,7 +159,7 @@ function warrantyEffectiveStatus(w) {
   return 'Còn bảo hành'
 }
 
-// Tính thâm niên (VD: "2 năm 3 tháng") từ ngày vào làm, trả về '' nếu ngày không hợp lệ
+//  Tính thâm niên (ví dụ '2 năm 3 tháng') từ ngày vào làm của nhân viên.
 function formatSeniority(dateValue) {
   if (!dateValue) return ''
   const start = new Date(dateValue)
@@ -167,8 +174,7 @@ function formatSeniority(dateValue) {
   return [years ? `${years} năm` : '', restMonths ? `${restMonths} tháng` : ''].filter(Boolean).join(' ')
 }
 
-// Kiểm tra sinh nhật (ngày sinh dạng MM-DD hoặc YYYY-MM-DD) có rơi vào tháng hiện tại không
-// -> dùng để nhắc nhở chăm sóc/chúc mừng sinh nhật khách hàng
+// Kiểm tra ngày sinh có rơi vào tháng hiện tại không - dùng để nhắc/chúc mừng sinh nhật khách.
 function isBirthdayThisMonth(birthDate) {
   if (!birthDate) return false
   const parts = String(birthDate).split('-')
@@ -177,15 +183,14 @@ function isBirthdayThisMonth(birthDate) {
   return month === (new Date().getMonth() + 1)
 }
 
-// Cộng thêm N tháng vào một ngày (dạng YYYY-MM-DD), trả về chuỗi YYYY-MM-DD
+// Cộng thêm N tháng vào một ngày (yyyy-mm-dd) - dùng để tính ngày hết hạn bảo hành.
 function addMonths(dateStr, months) {
-  const d = dateStr ? new Date(dateStr) : new Date()
+  const d = dateStr ? new Date(`${dateStr}T00:00:00`) : new Date()
   if (Number.isNaN(d.getTime())) return ''
-  d.setMonth(d.getMonth() + Number(months || 0))
-  return d.toISOString().slice(0, 10)
+  return addMonthsLocal(d, Number(months || 0))
 }
 
-// Định dạng yyyy-mm-dd theo GIỜ ĐỊA PHƯƠNG (toISOString dùng UTC nên ở VN trước 7h sáng sẽ lệch 1 ngày)
+//  Định dạng yyyy-mm-dd theo GIỜ ĐỊA PHƯƠNG (toISOString dùng UTC nên ở VN trước 7h sáng sẽ lệch 1 ngày).
 function toLocalDateString(d) {
   const y = d.getFullYear()
   const m = String(d.getMonth() + 1).padStart(2, '0')
@@ -193,15 +198,14 @@ function toLocalDateString(d) {
   return `${y}-${m}-${day}`
 }
 
-// Ngày (yyyy-mm-dd) sau hôm nay N ngày
+// [Công dụng] Trả về ngày (yyyy-mm-dd) sau hôm nay N ngày - dùng để đặt ngày hẹn cho lịch nhắc.
 function addDaysFromToday(days) {
   const d = new Date()
   d.setDate(d.getDate() + Number(days || 0))
   return toLocalDateString(d)
 }
 
-// Lấy giá trị thực từ 1 field khi request là multipart (mỗi field đến dạng { value, fieldname, ... })
-// Ngày sinh dạng "YYYY-MM-DD": đúng định dạng, là ngày có thật, không ở tương lai, từ năm 1900
+// Kiểm tra ngày sinh hợp lệ: đúng định dạng, là ngày có thật, không ở tương lai, từ năm 1900.
 function isValidBirthDate(value) {
   const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(value || ''))
   if (!m) return false
@@ -211,12 +215,13 @@ function isValidBirthDate(value) {
   return y >= 1900 && dt.getTime() <= Date.now()
 }
 
-// "2000-05-17" -> "17/05/2000" (không qua Date để khỏi lệch múi giờ)
+//  Đổi vd:'2000-05-17' thành '17/05/2000' để hiển thị (không qua Date để khỏi lệch múi giờ).
 function formatBirthDate(value) {
   const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(value || ''))
   return m ? `${m[3]}/${m[2]}/${m[1]}` : ''
 }
 
+//  Tính tuổi chính xác từ ngày sinh yyyy-mm-dd.
 function ageFromBirthDate(value) {
   const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(value || ''))
   if (!m) return null
@@ -226,6 +231,7 @@ function ageFromBirthDate(value) {
   return age
 }
 
+//Lấy giá trị thực của 1 field, kể cả khi request là multipart (field đến dạng { value, ... }).
 function fieldValue(field) {
   if (field === undefined || field === null) return ''
   return typeof field === 'object' && 'value' in field ? field.value : field
@@ -250,31 +256,26 @@ function parseProductFields(body) {
   }
 }
 
-// Bộ lọc phân quyền: admin thấy tất cả, sales chỉ thấy dữ liệu được giao (assignedTo)
+//  Bộ lọc phân quyền dữ liệu: admin thấy tất cả, nhân viên chỉ thấy bản ghi được giao cho mình (assignedTo).
 function scopeFilter(req, field = 'assignedTo') {
   if (req.user.role === 'admin') return {}
   return { [field]: normalizeObjectId(req.user.id) }
 }
 
-// Admin luôn được thao tác. Nhân viên (role='user') chỉ được thao tác trên bản ghi đang
-// gán cho chính mình (assignedTo) - áp dụng cho đơn hàng/phiếu bảo hành, tương tự cách
-// /customers/detail đã kiểm tra, để tránh nhân viên A sửa được dữ liệu của nhân viên B.
+// Kiểm tra quyền thao tác trên đơn hàng/phiếu bảo hành: admin luôn được, nhân viên chỉ trên bản ghi gán cho chính mình.
 function canActOnRecord(req, record) {
   if (!record) return false
   if (req.user.role === 'admin') return true
   return record.assignedTo && record.assignedTo.toString() === String(req.user.id)
 }
 
-// Riêng cho khách hàng: khác canActOnRecord ở chỗ khách hàng CHƯA được phân công (assignedTo
-// rỗng) vẫn xem/thao tác được (để nhân viên có thể nhận chăm sóc khách mới) - chỉ chặn khi
-// khách đã được gán cho MỘT nhân viên khác.
+// Kiểm tra quyền truy cập khách hàng: khách chưa phân công ai cũng xem được, khách đã gán nhân viên khác thì bị chặn.
 function canAccessCustomer(req, customer) {
   if (req.user.role === 'admin') return true
   return !customer.assignedTo || customer.assignedTo.toString() === String(req.user.id)
 }
 
-// Nhân viên phụ cấp NHÂN VIÊN: users.backupStaffId = người thay thế cho TẤT CẢ khách của nhân viên chuyên quản đó.
-// Trả về danh sách _id các nhân viên mà `staffId` đang là người phụ (nhiều chuyên quản có thể dùng chung 1 người phụ).
+// Lấy danh sách nhân viên mà người này đang là nhân viên chăm sóc PHỤ (để thấy khách của họ).
 async function getCoveredStaffIds(db, staffId) {
   const id = normalizeObjectId(staffId)
   if (!id) return []
@@ -282,7 +283,7 @@ async function getCoveredStaffIds(db, staffId) {
   return list.map(u => u._id)
 }
 
-// Kiểm tra nhân viên phụ hợp lệ: là tài khoản nội bộ và khác chính nhân viên chuyên quản. Trả về ObjectId hoặc null.
+// Kiểm tra nhân viên phụ hợp lệ (tài khoản nội bộ, khác chính nhân viên chuyên quản), trả ObjectId hoặc null.
 async function resolveBackupStaff(db, rawId, primaryId) {
   const id = normalizeObjectId(rawId)
   if (!id) return null
@@ -291,7 +292,7 @@ async function resolveBackupStaff(db, rawId, primaryId) {
   return account ? account._id : null
 }
 
-// Trừ / cộng lại tồn kho theo danh sách items của đơn hàng
+// Cộng/trừ tồn kho theo danh sách sản phẩm của đơn hàng (sign = 1 hoàn kho, -1 trừ kho).
 async function adjustStock(items, sign) {
   if (!items || !items.length) return
   const productsCol = fastify.mongo.db.collection('products')
@@ -304,10 +305,7 @@ async function adjustStock(items, sign) {
   }
 }
 
-// Giữ chỗ (trừ) tồn kho một cách NGUYÊN TỬ: chỉ trừ khi stockQty >= số lượng cần mua.
-// Nhờ điều kiện nằm ngay trong câu lệnh update nên 2 nhân viên cùng chốt đơn 1 sản phẩm
-// cuối cùng cũng không thể làm kho bị âm. Nếu 1 dòng thất bại -> hoàn lại các dòng đã trừ.
-// items: [{ productId, productName, quantity }] (mỗi sản phẩm chỉ xuất hiện 1 lần)
+//  Giữ chỗ (trừ) tồn kho NGUYÊN TỬ: chỉ trừ khi đủ hàng, tránh kho âm khi 2 nhân viên chốt đơn cùng lúc; lỗi thì hoàn lại.
 async function reserveStock(items) {
   const productsCol = fastify.mongo.db.collection('products')
   const reserved = []
@@ -325,9 +323,7 @@ async function reserveStock(items) {
   return { ok: true }
 }
 
-// Chủ sở hữu một đơn hàng / phiếu bảo hành PHẢI đi theo nhân viên phụ trách khách hàng đó
-// (không phải người vừa bấm nút tạo). Nếu không, khi admin tạo hộ đơn cho khách của nhân
-// viên A, đơn sẽ "biến mất" khỏi danh sách của A vì bị gán nhầm cho admin.
+// Xác định người sở hữu đơn/phiếu bảo hành: phải là nhân viên phụ trách khách đó, không phải người vừa bấm tạo.
 async function resolveOwner(db, customerId, fallbackUserId) {
   if (customerId) {
     const customer = await db.collection('customers').findOne({ _id: normalizeObjectId(customerId) })
@@ -336,9 +332,7 @@ async function resolveOwner(db, customerId, fallbackUserId) {
   return normalizeObjectId(fallbackUserId)
 }
 
-// Ghi lịch sử chăm sóc khách hàng (activities). Đây là điểm khác biệt cốt lõi của CRM:
-// mọi mốc quan trọng trong vòng đời khách hàng (mua hàng, xác nhận đơn...) đều
-// phải để lại dấu vết trên hồ sơ khách hàng, thay vì chỉ nằm rời rạc trong từng đơn hàng.
+//  Ghi lịch sử chăm sóc khách hàng (activities) - mọi mốc quan trọng đều để lại dấu vết trên hồ sơ khách.
 async function logActivity(db, { customerId, type, note, orderId, userId }) {
   if (!customerId) return
   await db.collection('activities').insertOne({
@@ -351,12 +345,8 @@ async function logActivity(db, { customerId, type, note, orderId, userId }) {
   })
 }
 
-// Tạo lịch nhắc chăm sóc TỰ ĐỘNG, không bao giờ tạo trùng.
-// Mỗi lịch có 1 autoKey duy nhất (VD: "after-sales:<orderId>:7d"). Khóa được ghi vào collection
-// "auto_reminder_keys" (dùng _id làm khóa duy nhất) TRƯỚC khi tạo reminder. Nhờ vậy:
-//   - bấm xác nhận đơn 2 lần / quét bảo hành nhiều lần cũng không sinh lịch trùng;
-//   - nhân viên đã xóa một lịch tự động thì hệ thống KHÔNG tự tạo lại nó.
-// Trả về true nếu vừa tạo mới, false nếu đã từng tạo (hoặc thiếu khách hàng).
+// Tạo lịch nhắc TỰ ĐỘNG có khóa chống trùng (autoKey): không sinh lịch trùng, và lịch đã bị xóa thì không tự tạo lại.
+//Khóa được ghi vào collection"auto_reminder_keys" (dùng _id làm khóa duy nhất) TRƯỚC khi tạo reminder
 async function createAutoReminder(db, { autoKey, customerId, dueDate, note, assignedTo, source, orderId, warrantyId }) {
   const cid = normalizeObjectId(customerId)
   if (!cid || !autoKey || !dueDate) return false
@@ -391,9 +381,8 @@ async function createAutoReminder(db, { autoKey, customerId, dueDate, note, assi
   }
 }
 
-// Quét các phiếu bảo hành sắp hết hạn (trong WARRANTY_EXPIRY_REMIND_DAYS ngày tới) và tạo lịch nhắc
-// cho nhân viên đang phụ trách khách. Khóa có kèm expiryDate: nếu sau này gia hạn / sửa ngày hết hạn
-// thì phiếu đó được nhắc lại theo hạn mới.
+// Quét phiếu bảo hành sắp hết hạn và tự tạo lịch nhắc cho nhân viên phụ trách khách.
+// nếu sau này gia hạn / sửa ngày hết hạn thì phiếu đó được nhắc lại theo hạn mới.
 async function generateWarrantyExpiryReminders() {
   try {
     const db = fastify.mongo.db
@@ -442,7 +431,7 @@ async function generateWarrantyExpiryReminders() {
 }
 
 // ---------- LỊCH NHẮC THEO GIAI ĐOẠN: ĐANG DÙNG / TÁI MUA / NGUY CƠ RỜI BỎ (TỰ ĐỘNG) ----------
-// Cộng N tháng vào 1 ngày, trả về yyyy-mm-dd (giờ địa phương). Ngày 31 + 1 tháng -> cuối tháng, không tràn sang tháng sau.
+//Cộng N tháng vào ngày theo giờ địa phương, ngày 31 + 1 tháng rơi vào cuối tháng chứ không tràn sang tháng sau.
 function addMonthsLocal(date, months) {
   const d = new Date(date)
   const day = d.getDate()
@@ -453,13 +442,10 @@ function addMonthsLocal(date, months) {
   return toLocalDateString(d)
 }
 
-// Quét đơn đã xác nhận và tạo lịch "Đang dùng" (3/6/12 tháng) + "Tái mua" (từ tháng thứ 18).
-// Chỉ tính đơn có ít nhất 1 thiết bị (điện thoại, máy tính bảng, đồng hồ) vì các lịch này nói về việc dùng máy.
-// Mọi mốc có ngày hẹn >= (hôm nay - CATCHUP) đều được tạo ngay; khóa chống trùng giữ cho mỗi mốc chỉ tạo 1 lần.
+// Quét đơn đã xác nhận để tạo lịch 'Đang dùng' (3/6/12 tháng) và 'Tái mua' (từ tháng 18), chỉ với đơn có thiết bị.
 async function generateLifecycleReminders() {
   try {
     const db = fastify.mongo.db
-    const today = toLocalDateString(new Date())
     const earliest = addDaysFromToday(-LIFECYCLE_CATCHUP_DAYS)
 
     const cutoff = new Date()
@@ -527,11 +513,7 @@ async function generateLifecycleReminders() {
   }
 }
 
-// Khách đã từng mua nhưng suốt CHURN_RISK_DAYS ngày không có đơn mới VÀ không có tương tác chăm sóc nào
-// (gọi điện, nhắn tin, bảo hành, khiếu nại...) -> tạo lịch gọi hỏi thăm / gửi ưu đãi, hẹn hôm nay.
-// Không tính là "liên hệ": thông báo gửi hàng loạt, bàn giao nội bộ, và log đơn hàng (đơn đã tính riêng).
-// Khóa gắn với ngày tương tác gần nhất => mỗi đợt "im lặng" chỉ nhắc 1 lần, khách có tương tác mới rồi lại im
-// 90 ngày thì được nhắc đợt mới. Lịch cũ chưa xử lý mà khách đã hoạt động lại thì tự gỡ.
+// Tìm khách đã mua nhưng 90 ngày không mua/không tương tác -> tạo lịch 'Nguy cơ rời bỏ'; khách hoạt động lại thì gỡ lịch cũ chưa xử lý.
 async function generateChurnRiskReminders() {
   try {
     const db = fastify.mongo.db
@@ -592,9 +574,8 @@ async function generateChurnRiskReminders() {
 }
 
 // ---------- LỊCH NHẮC SINH NHẬT KHÁCH HÀNG (TỰ ĐỘNG) ----------
-// Khách hàng có sinh nhật trong THÁNG HIỆN TẠI sẽ được tự tạo 1 lịch nhắc chăm sóc (mỗi khách / mỗi tháng / mỗi năm
-// chỉ 1 lịch, dùng cùng cơ chế chống trùng createAutoReminder). Ngày hẹn = đúng ngày sinh nhật trong tháng này;
-// nếu ngày sinh nhật đã qua thì hẹn hôm nay (chúc mừng muộn). Người nhận nhắc = nhân viên phụ trách khách.
+// Tạo dữ liệu lịch nhắc sinh nhật (khóa chống trùng, ngày hẹn, nội dung) cho khách có sinh nhật trong tháng.
+//Ngày hẹn = đúng ngày sinh nhật trong tháng này;nếu ngày sinh nhật đã qua thì hẹn hôm nay (chúc mừng muộn). Người nhận nhắc = nhân viên phụ trách khách.
 function buildBirthdayReminderData(customer) {
   if (!customer || !customer.birthDate || !isBirthdayThisMonth(customer.birthDate)) return null
   const parts = String(customer.birthDate).split('-').map(Number)
@@ -624,6 +605,7 @@ function buildBirthdayReminderData(customer) {
   }
 }
 
+// [Công dụng] Tạo lịch nhắc sinh nhật cho 1 khách (dùng cơ chế chống trùng).
 async function createBirthdayReminder(db, customer) {
   const data = buildBirthdayReminderData(customer)
   if (!data) return false
@@ -637,7 +619,7 @@ async function createBirthdayReminder(db, customer) {
   })
 }
 
-// Quét toàn bộ khách hàng có sinh nhật tháng này và tạo lịch nhắc còn thiếu
+// Quét toàn bộ khách có sinh nhật tháng này và tạo các lịch nhắc còn thiếu.
 async function generateBirthdayReminders() {
   try {
     const db = fastify.mongo.db
@@ -658,8 +640,7 @@ async function generateBirthdayReminders() {
   }
 }
 
-// Gọi sau khi thêm/sửa khách hàng (đổi ngày sinh, đổi người phụ trách) để lịch nhắc cập nhật ngay,
-// không phải chờ lần quét định kỳ.
+// Đồng bộ lịch nhắc sinh nhật của 1 khách ngay sau khi thêm/sửa (đổi ngày sinh hoặc người phụ trách), không chờ lần quét định kỳ.
 async function syncCustomerBirthdayReminder(customerId) {
   try {
     const db = fastify.mongo.db
@@ -689,10 +670,8 @@ async function syncCustomerBirthdayReminder(customerId) {
   }
 }
 
-// Tự động khởi tạo hồ sơ nhân viên khi cấp tài khoản đăng nhập cho Nhân viên (role = 'user').
-// Thông tin ban đầu có thể chưa đầy đủ (chỉ có tên, SĐT) - admin sẽ vào
-// mục "Nhân viên" để bổ sung/sửa thêm sau (năm sinh, giới tính, chức vụ chi tiết, ...).
-// Liên kết 2 chiều: users.employeeId <-> employees.userId, để dễ tra cứu và tránh tạo trùng.
+// Tự động khởi tạo hồ sơ nhân viên khi cấp tài khoản đăng nhập cho Nhân viên (role = 'user').Thông tin ban đầu có thể chưa đầy đủ (chỉ có tên, SĐT) - admin sẽ vào mục "Nhân viên" để bổ sung/sửa thêm sau (năm sinh, giới tính, chức vụ chi tiết, ...).
+// [Công dụng] Tự tạo hồ sơ nhân sự khi cấp tài khoản nhân viên, liên kết 2 chiều users.employeeId <-> employees.userId.để tránh tạo trùng.
 async function createEmployeeForUserAccount(accountId, { name, phone, email, birthDate, address }) {
   const employeeResult = await fastify.mongo.db.collection('employees').insertOne({
     employeeCode: `NV-${Date.now().toString().slice(-6)}`,
@@ -718,8 +697,8 @@ async function createEmployeeForUserAccount(accountId, { name, phone, email, bir
   return employeeResult.insertedId
 }
 
-// Đồng bộ hồ sơ nhân viên cũ (chức vụ như "Nhân viên bán hàng", "Thu ngân", ...) về chức vụ duy nhất.
-// Chạy 1 lần mỗi khi khởi động server; nếu không còn hồ sơ nào lệch thì không làm gì.
+
+// [Công dụng] Chạy khi khởi động: đồng bộ chức vụ về chức vụ duy nhất 'Nhân viên'.
 async function migrateEmployeePositions() {
   try {
     const result = await fastify.mongo.db.collection('employees').updateMany(
@@ -735,15 +714,14 @@ async function migrateEmployeePositions() {
 }
 
 // ================= HELPERS CHO KHÁCH HÀNG (CỔNG KHÁCH HÀNG) =================
-
-// Hồ sơ khách hàng gắn với tài khoản customer đang đăng nhập (null nếu chưa liên kết)
+// Lấy hồ sơ khách hàng gắn với tài khoản customer đang đăng nhập (cổng khách hàng).
 async function getMyCustomer(req) {
   const userId = normalizeObjectId(req.user.id)
   if (!userId) return null
   return fastify.mongo.db.collection('customers').findOne({ userId })
 }
 
-// Khách hàng chỉ nhận được các trường cần thiết - KHÔNG lộ ghi chú nội bộ, nhân viên phụ trách...
+// Rút gọn đơn hàng cho khách xem - chỉ trả trường cần thiết, không lộ ghi chú nội bộ/nhân viên phụ trách.
 function orderForCustomerView(o) {
   return {
     orderCode: o.orderCode,
@@ -753,6 +731,7 @@ function orderForCustomerView(o) {
   }
 }
 
+// Rút gọn phiếu bảo hành cho khách xem, kèm trạng thái thực tế và số ngày còn lại.
 function warrantyForCustomerView(w) {
   const effectiveStatus = warrantyEffectiveStatus(w)
   return {
@@ -766,7 +745,7 @@ function warrantyForCustomerView(w) {
   }
 }
 
-// Dữ liệu trang chủ của khách hàng
+// Tổng hợp dữ liệu trang chủ của khách: số đơn, bảo hành còn hạn/sắp hết hạn, đơn gần đây.
 async function buildCustomerPortalData(req) {
   const db = fastify.mongo.db
   const customer = await getMyCustomer(req)
@@ -797,8 +776,7 @@ async function buildCustomerPortalData(req) {
   }
 }
 
-// Nhân viên chăm sóc (đang phụ trách khách hàng) - hiển thị trong sidebar của khách hàng.
-// Chỉ trả về Tên, Mã NV, SĐT, Email (chỉ để khách xem). Không lộ năm sinh, địa chỉ, ghi chú nội bộ...
+// Lấy 1 số thông tin nhân viên đang chăm sóc khách (tên, mã NV, SĐT, email) để hiện ở sidebar của khách.
 async function getSupportStaff(userId) {
   try {
     const db = fastify.mongo.db
@@ -827,8 +805,8 @@ async function getSupportStaff(userId) {
 }
 
 // sidebar.pug được include ở mọi trang nên cần biến "supportStaff" ở mọi view của khách hàng.
-// Thay vì sửa từng route, bọc reply.view: khi view có user.role = 'customer' thì tự nạp
-// supportStaff vào dữ liệu render (view nào tự truyền supportStaff thì giữ nguyên).
+// Thay vì sửa từng route, bọc reply.view: khi view có user.role = 'customer' thì tự nạp supportStaff vào dữ liệu render (view nào tự truyền supportStaff thì giữ nguyên).
+//Hook bọc reply.view: tự nạp các biến dùng chung cho mọi trang (huy hiệu thông báo chưa đọc, yêu cầu bàn giao chờ duyệt, cảnh báo thiếu nhân viên phụ, việc hôm nay, trạng thái tạm vắng...) nên không phải sửa từng route.
 fastify.addHook('onRequest', async (req, reply) => {
   const originalView = reply.view
   if (typeof originalView !== 'function') return
@@ -868,6 +846,7 @@ fastify.addHook('onRequest', async (req, reply) => {
 })
 
 // ================= MIDDLEWARES =================
+//  Middleware xác thực: đọc token từ cookie, hợp lệ thì gán req.user, sai/hết hạn thì chuyển về /login.
 async function auth(req, reply) {
   try {
     const token = req.cookies.token
@@ -877,6 +856,7 @@ async function auth(req, reply) {
   }
 }
 
+//  Middleware chỉ cho Admin đi tiếp, người khác nhận lỗi 403.
 function isAdmin(req, reply, done) {
   if (req.user.role !== 'admin') {
     return reply.status(403).send('❌ Bạn không có quyền thực hiện hành động này')
@@ -884,8 +864,8 @@ function isAdmin(req, reply, done) {
   done()
 }
 
-// Chặn tài khoản KHÁCH HÀNG khỏi mọi chức năng nội bộ (quản lý khách hàng, đơn hàng, bảo hành...).
-// Dùng: { preHandler: staff }  (= đã đăng nhập + không phải khách hàng)
+
+// Middleware chặn tài khoản KHÁCH HÀNG khỏi các chức năng nội bộ (khách, đơn, bảo hành...).
 function staffOnly(req, reply, done) {
   if (req.user.role === 'customer') {
     return reply.status(403).send('❌ Tài khoản khách hàng không có quyền truy cập chức năng này')
@@ -894,6 +874,7 @@ function staffOnly(req, reply, done) {
 }
 
 // Chỉ tài khoản KHÁCH HÀNG mới vào được cổng khách hàng (/my/...)
+// Middleware chỉ cho tài khoản KHÁCH HÀNG vào cổng khách hàng (/my/...).
 function customerOnly(req, reply, done) {
   if (req.user.role !== 'customer') {
     return reply.status(403).send('❌ Chức năng này dành cho tài khoản khách hàng')
@@ -901,18 +882,22 @@ function customerOnly(req, reply, done) {
   done()
 }
 
+//  Tổ hợp middleware dùng nhiều nhất: đã đăng nhập + không phải khách hàng (dùng: { preHandler: staff }).
 const staff = [auth, staffOnly]
 
 // ================= TRANG GỐC =================
+// Trang gốc: chuyển hướng sang trang đăng nhập.
 fastify.get('/', async (req, reply) => {
   reply.redirect('/login')
 })
 
 // ================= ĐĂNG NHẬP / ĐĂNG XUẤT =================
+// Hiển thị form đăng nhập.
 fastify.get('/login', async (req, reply) => {
   return reply.view('login.pug')
 })
 
+// Xử lý đăng nhập: so khớp mật khẩu (bcrypt, tự nâng cấp mật khẩu thường lên mã hóa), ký JWT, đặt cookie 24 giờ rồi vào /dashboard.
 fastify.post('/login', async (req, reply) => {
   const { username, password } = req.body
   const user = await fastify.mongo.db.collection('users').findOne({ username })
@@ -953,6 +938,7 @@ fastify.post('/login', async (req, reply) => {
   }).redirect('/dashboard')
 })
 
+// [Công dụng] Đăng xuất: xóa cookie token và về trang đăng nhập.
 fastify.get('/logout', async (req, reply) => {
   reply.clearCookie('token').redirect('/login')
 })
@@ -967,6 +953,7 @@ fastify.get('/logout', async (req, reply) => {
 //       tự động gán cho nhân viên đó. Không thể cấp tài khoản Nhân viên/Admin.
 //   Với khách hàng: chọn hồ sơ có sẵn (chưa có tài khoản) hoặc để trống để tạo hồ sơ mới.
 
+// [Công dụng] Nạp dữ liệu cho form cấp tài khoản: danh sách nhân viên và khách hàng chưa có tài khoản (nhân viên chỉ thấy khách mình phụ trách).
 async function loadRegisterData(req) {
   const db = fastify.mongo.db
   // userId: null khớp cả hồ sơ chưa có trường userId lẫn userId rỗng => khách chưa có tài khoản
@@ -979,10 +966,11 @@ async function loadRegisterData(req) {
   return { staffList, linkableCustomers }
 }
 
+//Hiển thị form cấp tài khoản (admin + nhân viên); có thể mở sẵn cho 1 khách qua ?customerId=.
 fastify.get('/register', { preHandler: staff }, async (req, reply) => {
   // Admin + Nhân viên được vào; tài khoản khách hàng bị chặn bởi middleware "staff"
 
-  // /register?customerId=... : mở sẵn form cấp tài khoản cho 1 khách hàng có sẵn (nút "Cấp TK" ở danh sách KH)
+  // register?customerId=... : mở sẵn form cấp tài khoản cho 1 khách hàng có sẵn (nút "Cấp TK" ở danh sách KH)
   const prefillCustomerId = normalizeObjectId(req.query.customerId)
 
   return reply.view('register.pug', {
@@ -994,6 +982,7 @@ fastify.get('/register', { preHandler: staff }, async (req, reply) => {
   })
 })
 
+// Cấp tài khoản: admin cấp nhân viên (tự tạo hồ sơ nhân sự) hoặc khách hàng; nhân viên chỉ cấp cho khách mình phụ trách (role bị ép ở server). Cấp khách xong tự tạo lịch nhắc gửi thông tin đăng nhập.
 fastify.post('/register', { preHandler: staff }, async (req, reply) => {
   const db = fastify.mongo.db
   const body = req.body || {}
@@ -1102,8 +1091,6 @@ fastify.post('/register', { preHandler: staff }, async (req, reply) => {
     await syncCustomerBirthdayReminder(customerDocId)
 
     // Tự tạo lịch nhắc: gửi thông báo thông tin tài khoản cho khách sau khi cấp tài khoản.
-    // Lỗi ở bước này không được làm hỏng việc cấp tài khoản (tài khoản đã tạo xong ở trên).
-    // Lưu ý: chỉ ghi tên đăng nhập vào ghi chú, KHÔNG ghi mật khẩu.
     try {
       const owner = await resolveOwner(db, customerDocId, req.user.id)
       await createAutoReminder(db, {
@@ -1127,6 +1114,7 @@ fastify.post('/register', { preHandler: staff }, async (req, reply) => {
 // ================= DANH SÁCH TÀI KHOẢN (chỉ Admin) =================
 // Hiển thị cả 3 loại: Admin, Nhân viên, Khách hàng. Lọc bằng ?role=admin|user|customer
 
+// Danh sách tài khoản (chỉ Admin) theo vai trò, kèm cảnh báo thiếu nhân viên phụ, phụ của nhau, người phụ đang vắng.
 fastify.get('/accounts', { preHandler: [auth] }, async (req, reply) => {
 
   if (req.user.role !== 'admin') {
@@ -1135,7 +1123,7 @@ fastify.get('/accounts', { preHandler: [auth] }, async (req, reply) => {
     )
   }
 
-  // Không còn tab "Tất cả": mặc định hiển thị tab Admin
+  //  mặc định hiển thị tab Admin
   const roleFilter = ALL_ROLES.includes(req.query.role) ? req.query.role : 'admin'
 
   const accounts = await fastify.mongo.db
@@ -1183,9 +1171,7 @@ fastify.get('/accounts', { preHandler: [auth] }, async (req, reply) => {
 })
 
 // ================= SỬA TÀI KHOẢN =================
-// Admin sửa được mọi tài khoản. Nhân viên chỉ sửa được tài khoản của chính mình.
-// Khách hàng không vào được đây (sửa thông tin cá nhân qua /profile/edit).
-
+//  Hiển thị form sửa tài khoản (admin sửa mọi tài khoản, nhân viên chỉ sửa của mình).
 fastify.get('/accounts/edit/:id', { preHandler: staff }, async (req, reply) => {
 
   const accountId = normalizeObjectId(req.params.id)
@@ -1204,7 +1190,7 @@ fastify.get('/accounts/edit/:id', { preHandler: staff }, async (req, reply) => {
   return reply.view('account_edit.pug', await buildAccountEditView(req, account, {}))
 })
 
-// Dữ liệu cho form sửa tài khoản: admin chọn được nhân viên chăm sóc phụ cho tài khoản nội bộ
+// Dữ liệu cho form sửa tài khoản: admin chọn nhân viên chăm sóc phụ, kèm cảnh báo nếu hai người là phụ của nhau.
 async function buildAccountEditView(req, account, extra) {
   const db = fastify.mongo.db
   const canSetBackup = req.user.role === 'admin' && STAFF_ROLES.includes(account.role)
@@ -1222,6 +1208,7 @@ async function buildAccountEditView(req, account, extra) {
 }
 
 
+//  Lưu sửa tài khoản (tên, SĐT, nhân viên phụ - chỉ admin), đồng bộ tên/SĐT sang hồ sơ khách nếu là tài khoản khách.
 fastify.post('/accounts/edit/:id', { preHandler: staff }, async (req, reply) => {
 
   const { name, phone } = req.body
@@ -1272,6 +1259,7 @@ fastify.post('/accounts/edit/:id', { preHandler: staff }, async (req, reply) => 
 // ================= XÓA TÀI KHOẢN =================
 // CHỈ ADMIN ĐƯỢC XÓA
 
+//  Xóa tài khoản (chỉ Admin): bàn giao khách của nhân viên bị xóa cho người phụ, giữ lại hồ sơ khách nếu xóa tài khoản khách.
 fastify.get('/accounts/delete/:id', { preHandler: [auth] }, async (req, reply) => {
 
   if (req.user.role !== 'admin') {
@@ -1301,13 +1289,6 @@ fastify.get('/accounts/delete/:id', { preHandler: [auth] }, async (req, reply) =
   // khách chưa có nhân viên phụ thì về "chưa phân công".
   if (removedAccount && STAFF_ROLES.includes(removedAccount.role)) {
     await handoverOnAccountRemoval(fastify.mongo.db, removedAccount, req.user)
-  } else {
-    await fastify.mongo.db
-      .collection('customers')
-      .updateMany(
-        { assignedTo: accountId },
-        { $set: { assignedTo: null } }
-      )
   }
 
   // Tài khoản khách hàng bị xóa -> GIỮ hồ sơ khách hàng (đơn hàng, bảo hành...), chỉ gỡ liên kết
@@ -1322,17 +1303,30 @@ fastify.get('/accounts/delete/:id', { preHandler: [auth] }, async (req, reply) =
 })
 
 // ================= QUẢN LÝ NHÂN VIÊN (HỒ SƠ NHÂN SỰ) =================
-// Lưu ý: khác với "users" (tài khoản đăng nhập hệ thống). Đây là hồ sơ nhân sự
-// dùng để kiểm soát số lượng nhân viên.
-// Chỉ Admin được xem và thao tác.
-
+//  Danh sách hồ sơ nhân sự (chỉ Admin) để kiểm soát số lượng nhân viên.
+// Hỗ trợ tìm kiếm ?keyword= theo mã NV, họ tên, SĐT, email, địa chỉ, giới tính, chức vụ.
 fastify.get('/employees', { preHandler: [auth, isAdmin] }, async (req, reply) => {
-  const employees = await fastify.mongo.db.collection('employees')
-    .find({})
-    .sort({ createdAt: -1 })
-    .toArray()
+  const searchKeyword = String(req.query.keyword || '').trim().slice(0, 100)
+  const searchRegex = buildContainsRegex(searchKeyword)
+  const filter = {}
+  if (searchRegex) {
+    filter.$or = [
+      { employeeCode: searchRegex },
+      { name: searchRegex },
+      { phone: searchRegex },
+      { email: searchRegex },
+      { address: searchRegex },
+      { gender: searchRegex },
+      { position: searchRegex }
+    ]
+  }
 
-  const totalCount = employees.length
+  const employeesCol = fastify.mongo.db.collection('employees')
+  const [employees, totalCount] = await Promise.all([
+    employeesCol.find(filter).sort({ createdAt: -1 }).toArray(),
+    employeesCol.countDocuments({}) // tổng toàn bộ nhân viên, không phụ thuộc từ khóa
+  ])
+
   const employeesView = employees.map(e => ({
     ...e,
     birthText: e.birthDate ? formatBirthDate(e.birthDate) : (e.birthYear ? String(e.birthYear) : '')
@@ -1341,12 +1335,13 @@ fastify.get('/employees', { preHandler: [auth, isAdmin] }, async (req, reply) =>
   return reply.view('employees.pug', {
     employees: employeesView,
     user: req.user,
-    totalCount
+    totalCount,
+    searchKeyword,
+    resultCount: employeesView.length
   })
 })
 
-
-// Chi tiết nhân viên: toàn bộ thông tin hồ sơ + tài khoản đăng nhập liên kết
+//  Chi tiết nhân viên: hồ sơ, tuổi, thâm niên và tài khoản đăng nhập liên kết.
 fastify.get('/employees/detail/:id', { preHandler: [auth, isAdmin] }, async (req, reply) => {
   const employeeId = normalizeObjectId(req.params.id)
   const employee = employeeId
@@ -1378,6 +1373,7 @@ fastify.get('/employees/detail/:id', { preHandler: [auth, isAdmin] }, async (req
   return reply.view('employee_detail.pug', { employee, account, info, user: req.user })
 })
 
+// [Công dụng] Hiển thị form sửa hồ sơ nhân viên.
 fastify.get('/employees/edit/:id', { preHandler: [auth, isAdmin] }, async (req, reply) => {
   const employee = await fastify.mongo.db.collection('employees').findOne({ _id: new ObjectId(req.params.id) })
   if (!employee) return reply.status(404).send('❌ Không tìm thấy nhân viên')
@@ -1389,6 +1385,7 @@ fastify.get('/employees/edit/:id', { preHandler: [auth, isAdmin] }, async (req, 
   })
 })
 
+// [Công dụng] Lưu sửa hồ sơ nhân viên (kiểm tra ngày sinh; chức vụ luôn cố định 'Nhân viên').
 fastify.post('/employees/edit/:id', { preHandler: [auth, isAdmin] }, async (req, reply) => {
   const body = req.body || {}
   const name = fieldValue(body.name)
@@ -1427,25 +1424,26 @@ fastify.post('/employees/edit/:id', { preHandler: [auth, isAdmin] }, async (req,
   reply.redirect('/employees')
 })
 
+// [Công dụng] Xóa hồ sơ nhân sự.
 fastify.get('/employees/delete/:id', { preHandler: [auth, isAdmin] }, async (req, reply) => {
   await fastify.mongo.db.collection('employees').deleteOne({ _id: new ObjectId(req.params.id) })
   reply.redirect('/employees')
 })
 
 // ================= DASHBOARD =================
+// [Công dụng] Trang tổng quan: khách có trang chủ riêng; nhân viên/admin thấy số khách, đơn đang xử lý, bảo hành sắp hết hạn, hàng sắp hết, số nhân viên.
 fastify.get('/dashboard', { preHandler: [auth] }, async (req, reply) => {
   // Khách hàng có trang chủ riêng (không thấy số liệu nội bộ của cửa hàng)
   if (req.user.role === 'customer') {
     return reply.view('portal_home.pug', await buildCustomerPortalData(req))
   }
 
-  const customerScope = scopeFilter(req, 'assignedTo')
-  const orderScope = scopeFilter(req, 'assignedTo')
+  const ownerScope = scopeFilter(req, 'assignedTo')
 
   const db = fastify.mongo.db
   const [customerCount, openOrderCount, warranties, productCount, lowStockProducts, employeeCount] = await Promise.all([
-    db.collection('customers').countDocuments(customerScope),
-    db.collection('orders').countDocuments({ ...orderScope, status: 'open' }),
+    db.collection('customers').countDocuments(ownerScope),
+    db.collection('orders').countDocuments({ ...ownerScope, status: 'open' }),
     db.collection('warranties').find(req.user.role === 'admin' ? {} : { assignedTo: normalizeObjectId(req.user.id) }).toArray(),
     db.collection('products').countDocuments({}),
     db.collection('products').find({ stockQty: { $lte: LOW_STOCK_THRESHOLD } }).sort({ stockQty: 1 }).limit(5).toArray(),
@@ -1477,6 +1475,7 @@ fastify.get('/dashboard', { preHandler: [auth] }, async (req, reply) => {
 
 
 // ================= KHÁCH HÀNG (CUSTOMERS) =================
+// [Công dụng] Danh sách khách hàng: tìm kiếm, lọc sinh nhật, lọc chưa phân công; nhân viên thấy khách mình quản lý và khách của người mình làm phụ.
 fastify.get('/customers', { preHandler: staff }, async (req, reply) => {
   const searchKeyword = String(req.query.keyword || '').trim()
   const searchRegex = buildContainsRegex(searchKeyword)
@@ -1536,6 +1535,7 @@ fastify.get('/customers', { preHandler: staff }, async (req, reply) => {
   })
 })
 
+// [Công dụng] Hiển thị form thêm khách hàng.
 fastify.get('/customers/add', { preHandler: staff }, async (req, reply) => {
   const staffList = await fastify.mongo.db.collection('users').find({ role: { $in: STAFF_ROLES } }).sort({ name: 1 }).toArray()
   return reply.view('customer_add.pug', {
@@ -1543,6 +1543,7 @@ fastify.get('/customers/add', { preHandler: staff }, async (req, reply) => {
   })
 })
 
+// [Công dụng] Lưu khách hàng mới và tạo ngay lịch nhắc sinh nhật nếu sinh nhật trong tháng này.
 fastify.post('/customers/add', { preHandler: staff }, async (req, reply) => {
   const { customerCode, name, phone, email, address, birthDate, assignedTo, note } = req.body
   const primaryId = assignedTo ? normalizeObjectId(assignedTo) : normalizeObjectId(req.user.id)
@@ -1565,6 +1566,7 @@ fastify.post('/customers/add', { preHandler: staff }, async (req, reply) => {
   reply.redirect('/customers')
 })
 
+// [Công dụng] Hiển thị form sửa khách (kiểm tra quyền; nhân viên không tự đổi người phụ trách).
 fastify.get('/customers/edit/:id', { preHandler: staff }, async (req, reply) => {
   const customer = await fastify.mongo.db.collection('customers').findOne({ _id: new ObjectId(req.params.id) })
   if (!customer) return reply.status(404).send('❌ Không tìm thấy khách hàng')
@@ -1579,6 +1581,7 @@ fastify.get('/customers/edit/:id', { preHandler: staff }, async (req, reply) => 
   })
 })
 
+// [Công dụng] Lưu sửa khách và cập nhật lại lịch nhắc sinh nhật.
 fastify.post('/customers/edit/:id', { preHandler: staff }, async (req, reply) => {
   const { customerCode, name, phone, email, address, birthDate, assignedTo, note } = req.body
 
@@ -1610,6 +1613,7 @@ fastify.post('/customers/edit/:id', { preHandler: staff }, async (req, reply) =>
   reply.redirect('/customers')
 })
 
+// [Công dụng] Xóa khách (chỉ Admin) cùng toàn bộ dữ liệu liên quan: tài khoản, nhắc lịch, đơn, bảo hành, hoạt động, khiếu nại, thông báo, lịch sử bàn giao.
 fastify.get('/customers/delete/:id', { preHandler: [auth, isAdmin] }, async (req, reply) => {
   const customerId = new ObjectId(req.params.id)
   const customerDoc = await fastify.mongo.db.collection('customers').findOne({ _id: customerId })
@@ -1628,6 +1632,7 @@ fastify.get('/customers/delete/:id', { preHandler: [auth, isAdmin] }, async (req
   reply.redirect('/customers')
 })
 
+// [Công dụng] Hồ sơ chi tiết khách: đơn, hoạt động, bảo hành, lịch nhắc, lịch sử bàn giao; nhân viên phụ chỉ được xem.
 fastify.get('/customers/detail/:id', { preHandler: staff }, async (req, reply) => {
   const customerId = new ObjectId(req.params.id)
   const customer = await fastify.mongo.db.collection('customers').findOne({ _id: customerId })
@@ -1689,6 +1694,7 @@ fastify.get('/customers/detail/:id', { preHandler: staff }, async (req, reply) =
 // Ghi 1 hoạt động chăm sóc khách hàng THỦ CÔNG (gọi điện, nhắn Zalo, gặp trực tiếp...).
 // Trước đây hệ thống chỉ tự sinh log khi có sự kiện đơn hàng/bảo hành - nhân viên không có
 // cách nào ghi lại việc mình vừa tư vấn/chăm sóc khách, dù đây là chức năng lõi của CRM.
+// [Công dụng] Ghi THỦ CÔNG hoạt động chăm sóc khách (gọi điện, Zalo, gặp trực tiếp...) - chức năng lõi của CRM.
 fastify.post('/customers/:id/activities', { preHandler: staff }, async (req, reply) => {
   const customerId = normalizeObjectId(req.params.id)
   const customer = customerId ? await fastify.mongo.db.collection('customers').findOne({ _id: customerId }) : null
@@ -1716,6 +1722,7 @@ fastify.post('/customers/:id/activities', { preHandler: staff }, async (req, rep
 // ngày hẹn, không có trạng thái xong/chưa xong, không hiện nhắc việc ở đâu cả. Nay thêm hẳn
 // 1 collection "reminders" để nhân viên đặt lịch gọi lại/chăm sóc khách và được nhắc đúng hạn.
 
+// [Công dụng] Đặt lịch nhắc chăm sóc/gọi lại khách thủ công với ngày hẹn.
 fastify.post('/customers/:id/reminders', { preHandler: staff }, async (req, reply) => {
   const customerId = normalizeObjectId(req.params.id)
   const customer = customerId ? await fastify.mongo.db.collection('customers').findOne({ _id: customerId }) : null
@@ -1743,6 +1750,7 @@ fastify.post('/customers/:id/reminders', { preHandler: staff }, async (req, repl
 })
 
 // Danh sách nhắc việc: mặc định "Chờ thực hiện" và sắp xếp theo ngày hẹn gần nhất trước
+// [Công dụng] Danh sách nhắc việc: lọc theo trạng thái, giai đoạn chăm sóc, khoảng thời gian (hôm nay/quá hạn/tuần/tháng) kèm số đếm từng tab.
 fastify.get('/reminders', { preHandler: staff }, async (req, reply) => {
   const showDone = req.query.filter === 'done'
   const filter = { ...scopeFilter(req, 'assignedTo') }
@@ -1825,24 +1833,23 @@ fastify.get('/reminders', { preHandler: staff }, async (req, reply) => {
 // ----- Hoàn thành lịch nhắc: bắt buộc chọn HÌNH THỨC chăm sóc đã thực hiện -----
 // Ô chọn nằm ngay cạnh nút "Đánh dấu xong". Hình thức được lưu trên lịch nhắc và ghi vào lịch sử
 // chăm sóc (activities) của khách hàng để biết khách đã được chăm sóc bằng cách nào.
+// [Công dụng] Các hình thức chăm sóc phải chọn khi hoàn thành lịch nhắc, ánh xạ sang loại hoạt động ghi vào lịch sử khách.
 const CARE_METHODS = [
   { value: 'Gọi điện', activityType: 'Gọi điện tư vấn' },
   { value: 'SMS/Zalo', activityType: 'Nhắn tin/Zalo' },
   { value: 'Khác', activityType: 'Khác' }
 ]
 // Chỉ cho quay lại trang lịch nhắc hoặc hồ sơ khách (chống chuyển hướng ra ngoài)
+// [Công dụng] Chỉ cho quay lại trang lịch nhắc hoặc hồ sơ khách (chống chuyển hướng ra ngoài - open redirect).
 const REMINDER_BACK_PATTERN = /^\/(reminders(\?[A-Za-z0-9=&_-]*)?|customers\/detail\/[a-f0-9]{24})$/
 
+// [Công dụng] Kiểm tra đường dẫn 'back' hợp lệ, không hợp lệ thì về /reminders.
 function reminderBackPath(value) {
   const v = String(value || '')
   return REMINDER_BACK_PATTERN.test(v) ? v : '/reminders'
 }
 
-// Mở link cũ /reminders/done/:id bằng trình duyệt thì chỉ quay lại danh sách (việc hoàn thành giờ dùng POST + chọn hình thức)
-fastify.get('/reminders/done/:id', { preHandler: staff }, async (req, reply) => {
-  reply.redirect(reminderBackPath(req.query.back))
-})
-
+// [Công dụng] Hoàn thành lịch nhắc: bắt buộc chọn hình thức chăm sóc, cập nhật nguyên tử (chống bấm 2 lần) và ghi lịch sử chăm sóc cho khách.
 fastify.post('/reminders/done/:id', { preHandler: staff }, async (req, reply) => {
   const db = fastify.mongo.db
   const body = req.body || {}
@@ -1886,6 +1893,7 @@ fastify.post('/reminders/done/:id', { preHandler: staff }, async (req, reply) =>
   reply.redirect(back)
 })
 
+// [Công dụng] Xóa một lịch nhắc.
 fastify.get('/reminders/delete/:id', { preHandler: staff }, async (req, reply) => {
   await fastify.mongo.db.collection('reminders').deleteOne({ _id: new ObjectId(req.params.id) })
   reply.redirect('/reminders')
@@ -1894,6 +1902,7 @@ fastify.get('/reminders/delete/:id', { preHandler: staff }, async (req, reply) =
 // ================= SẢN PHẨM / KHO ĐIỆN THOẠI (PRODUCTS) =================
 // Danh sách hiển thị: Mã SP, Tên SP, Hãng, Danh mục, Tồn kho, Chi tiết.
 // Trang "Chi tiết" hiển thị: tên SP, mã SP, bảo hành, loại, hãng, màu.
+// [Công dụng] Danh sách sản phẩm/kho: tìm kiếm, lọc sắp hết hàng (lọc này ẩn với khách).
 fastify.get('/products', { preHandler: [auth] }, async (req, reply) => {
   const searchKeyword = String(req.query.keyword || '').trim()
   const searchRegex = buildContainsRegex(searchKeyword)
@@ -1910,6 +1919,7 @@ fastify.get('/products', { preHandler: [auth] }, async (req, reply) => {
   return reply.view('products.pug', { products, user: req.user, searchKeyword, showLowStockOnly })
 })
 
+// [Công dụng] Chi tiết sản phẩm: tên, mã, bảo hành, loại, hãng, màu.
 fastify.get('/products/detail/:id', { preHandler: [auth] }, async (req, reply) => {
   const productId = normalizeObjectId(req.params.id)
   const product = productId ? await fastify.mongo.db.collection('products').findOne({ _id: productId }) : null
@@ -1917,10 +1927,12 @@ fastify.get('/products/detail/:id', { preHandler: [auth] }, async (req, reply) =
   return reply.view('product_detail.pug', { product, user: req.user })
 })
 
+// [Công dụng] Hiển thị form thêm sản phẩm (chỉ Admin).
 fastify.get('/products/add', { preHandler: [auth, isAdmin] }, async (req, reply) => {
   return reply.view('product_add.pug', { user: req.user, brands: PRODUCT_BRANDS, categories: PRODUCT_CATEGORIES, productTypes: PRODUCT_TYPES })
 })
 
+// [Công dụng] Lưu sản phẩm mới, tự sinh mã SP nếu để trống.
 fastify.post('/products/add', { preHandler: [auth, isAdmin] }, async (req, reply) => {
   const body = req.body || {}
   const data = parseProductFields(body)
@@ -1933,6 +1945,7 @@ fastify.post('/products/add', { preHandler: [auth, isAdmin] }, async (req, reply
   reply.redirect('/products')
 })
 
+// [Công dụng] Hiển thị form sửa sản phẩm (chỉ Admin).
 fastify.get('/products/edit/:id', { preHandler: [auth, isAdmin] }, async (req, reply) => {
   const productId = normalizeObjectId(req.params.id)
   const product = productId ? await fastify.mongo.db.collection('products').findOne({ _id: productId }) : null
@@ -1940,6 +1953,7 @@ fastify.get('/products/edit/:id', { preHandler: [auth, isAdmin] }, async (req, r
   return reply.view('product_edit.pug', { product, user: req.user, brands: PRODUCT_BRANDS, categories: PRODUCT_CATEGORIES, productTypes: PRODUCT_TYPES })
 })
 
+// [Công dụng] Lưu sửa sản phẩm, không ghi đè mã SP bằng chuỗi rỗng.
 fastify.post('/products/edit/:id', { preHandler: [auth, isAdmin] }, async (req, reply) => {
   const body = req.body || {}
   const updateSet = parseProductFields(body)
@@ -1961,6 +1975,7 @@ fastify.post('/products/edit/:id', { preHandler: [auth, isAdmin] }, async (req, 
 // File Excel không có cột Mã SP: mã luôn được hệ thống tự sinh. Mỗi dòng được so khớp theo Tên + Màu
 // (trùng thì cập nhật, không trùng thì thêm mới). Ô trống ở sản phẩm đã có thì giữ nguyên giá trị cũ.
 // Cột Tồn kho xử lý theo chế độ admin chọn trên form: Cộng dồn (mặc định) hoặc Ghi đè.
+// [Công dụng] Cấu hình nhập sản phẩm từ Excel (chỉ Admin): so khớp theo Tên + Màu, chế độ tồn kho Cộng dồn hoặc Ghi đè, giới hạn số lỗi hiển thị/lưu, nơi lưu file gốc.
 const PRODUCT_IMPORT_OPTIONS = { brands: PRODUCT_BRANDS, categories: PRODUCT_CATEGORIES, types: PRODUCT_TYPES }
 const IMPORT_ERRORS_SHOWN = 100
 const IMPORT_HISTORY_MAX_ERRORS = 500           // số dòng lỗi tối đa lưu kèm mỗi bản ghi lịch sử
@@ -1969,17 +1984,15 @@ const IMPORT_MODE_ADD = 'add'                   // Cộng dồn: tồn kho trong
 const IMPORT_MODE_OVERWRITE = 'overwrite'       // Ghi đè: tồn kho trong file THAY THẾ tồn kho hiện có
 const IMPORT_MODE_LABELS = { [IMPORT_MODE_ADD]: 'Cộng dồn', [IMPORT_MODE_OVERWRITE]: 'Ghi đè' }
 
+// [Công dụng] Đổi số byte thành KB/MB để hiển thị dung lượng file.
 function formatFileSize(bytes) {
   const n = Number(bytes || 0)
   if (n >= 1024 * 1024) return `${(n / 1024 / 1024).toFixed(1)} MB`
   return `${Math.max(1, Math.round(n / 1024))} KB`
 }
 
-function escapeRegexText(text) {
-  return String(text).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-}
-
 // Sinh mã SP tự động, đảm bảo không trùng mã đã có trong DB
+// [Công dụng] Sinh mã SP tự động, đảm bảo không trùng mã đã có trong DB.
 async function generateUniqueSku(col, seed) {
   let n = Number(seed)
   for (;;) {
@@ -1989,10 +2002,12 @@ async function generateUniqueSku(col, seed) {
   }
 }
 
+// [Công dụng] Hiển thị trang nhập sản phẩm từ Excel.
 fastify.get('/products/import', { preHandler: [auth, isAdmin] }, async (req, reply) => {
   return reply.view('products_import.pug', { user: req.user, result: null, error: null, mode: IMPORT_MODE_ADD })
 })
 
+// [Công dụng] Tải file Excel mẫu để nhập sản phẩm.
 fastify.get('/products/import/template', { preHandler: [auth, isAdmin] }, async (req, reply) => {
   const buffer = await buildProductTemplate(PRODUCT_IMPORT_OPTIONS)
   return reply
@@ -2006,6 +2021,7 @@ fastify.get('/products/import/template', { preHandler: [auth, isAdmin] }, async 
 //  - overwrite: số trong file GHI ĐÈ tồn kho hiện có (đang 2, file ghi 5 -> 5), dùng khi kiểm kê
 // Mỗi lần nhập (đã đọc được file) đều được ghi vào collection "product_imports" cùng file Excel gốc
 // (lưu trong thư mục import_files) để tra cứu / tải lại / đối chiếu sau này.
+// [Công dụng] Xử lý file Excel: đọc, thêm mới hoặc cập nhật từng dòng, xử lý tồn kho theo chế độ, lưu file gốc và ghi lịch sử nhập kèm tồn kho trước/sau.
 fastify.post('/products/import', { preHandler: [auth, isAdmin] }, async (req, reply) => {
   let importMode = IMPORT_MODE_ADD
   const show = extra => reply.view('products_import.pug', { user: req.user, result: null, error: null, mode: importMode, ...extra })
@@ -2060,7 +2076,7 @@ fastify.post('/products/import', { preHandler: [auth, isAdmin] }, async (req, re
   for (const { rowNumber, data } of parsed.rows) {
     try {
       // Tìm sản phẩm đã có theo Tên + Màu (không phân biệt hoa/thường)
-      const nameRegex = new RegExp(`^${escapeRegexText(data.name)}$`, 'i')
+      const nameRegex = new RegExp(`^${escapeRegex(data.name)}$`, 'i')
       const colorFilter = data.color
         ? { color: data.color }
         : { $or: [{ color: { $exists: false } }, { color: '' }] }
@@ -2154,6 +2170,7 @@ fastify.post('/products/import', { preHandler: [auth, isAdmin] }, async (req, re
 })
 
 // ----- LỊCH SỬ NHẬP SẢN PHẨM TỪ EXCEL (chỉ Admin) -----
+// [Công dụng] Danh sách lịch sử các lần nhập Excel (chỉ Admin).
 fastify.get('/products/import/history', { preHandler: [auth, isAdmin] }, async (req, reply) => {
   const HISTORY_LIMIT = 200
   const list = await fastify.mongo.db.collection('product_imports')
@@ -2173,6 +2190,7 @@ fastify.get('/products/import/history', { preHandler: [auth, isAdmin] }, async (
   return reply.view('products_import_history.pug', { user: req.user, imports, historyLimit: HISTORY_LIMIT })
 })
 
+// [Công dụng] Chi tiết một lần nhập: dòng đã xử lý, lỗi, tồn kho trước/sau.
 fastify.get('/products/import/history/:id', { preHandler: [auth, isAdmin] }, async (req, reply) => {
   const id = normalizeObjectId(req.params.id)
   const record = id ? await fastify.mongo.db.collection('product_imports').findOne({ _id: id }) : null
@@ -2193,6 +2211,7 @@ fastify.get('/products/import/history/:id', { preHandler: [auth, isAdmin] }, asy
 })
 
 // Tải lại đúng file Excel đã upload của lần nhập đó
+// [Công dụng] Tải lại đúng file Excel đã upload của lần nhập đó (chặn thoát thư mục bằng path.basename).
 fastify.get('/products/import/history/:id/download', { preHandler: [auth, isAdmin] }, async (req, reply) => {
   const id = normalizeObjectId(req.params.id)
   const record = id ? await fastify.mongo.db.collection('product_imports').findOne({ _id: id }) : null
@@ -2213,12 +2232,14 @@ fastify.get('/products/import/history/:id/download', { preHandler: [auth, isAdmi
     .send(fs.createReadStream(filePath))
 })
 
+// [Công dụng] Xóa sản phẩm (chỉ Admin).
 fastify.get('/products/delete/:id', { preHandler: [auth, isAdmin] }, async (req, reply) => {
   await fastify.mongo.db.collection('products').deleteOne({ _id: new ObjectId(req.params.id) })
   reply.redirect('/products')
 })
 
 // ================= ĐƠN HÀNG BÁN (ORDERS) - trước là "deals" =================
+// [Công dụng] Danh sách đơn hàng bán, tìm theo mã đơn, giới hạn theo quyền nhân viên.
 fastify.get('/orders', { preHandler: staff }, async (req, reply) => {
   const searchKeyword = String(req.query.keyword || '').trim()
   const searchRegex = buildContainsRegex(searchKeyword)
@@ -2241,6 +2262,7 @@ fastify.get('/orders', { preHandler: staff }, async (req, reply) => {
 })
 
 // Chi tiết đơn hàng (dùng cho cả đơn đang xử lý lẫn đã xác nhận)
+// [Công dụng] Chi tiết đơn: khách, sản phẩm, bảo hành, lịch sử hoạt động liên quan.
 fastify.get('/orders/detail/:id', { preHandler: staff }, async (req, reply) => {
   const orderId = normalizeObjectId(req.params.id)
   const order = orderId ? await fastify.mongo.db.collection('orders').findOne({ _id: orderId }) : null
@@ -2297,6 +2319,7 @@ fastify.get('/orders/detail/:id', { preHandler: staff }, async (req, reply) => {
   })
 })
 
+// [Công dụng] Hiển thị form tạo đơn (khách trong phạm vi quyền + danh sách sản phẩm).
 fastify.get('/orders/add', { preHandler: staff }, async (req, reply) => {
   const [customers, products] = await Promise.all([
     fastify.mongo.db.collection('customers').find(scopeFilter(req, 'assignedTo')).sort({ name: 1 }).toArray(),
@@ -2305,6 +2328,7 @@ fastify.get('/orders/add', { preHandler: staff }, async (req, reply) => {
   return reply.view('order_add.pug', { customers, products, user: req.user, error: null, form: null })
 })
 
+// [Công dụng] Tạo đơn: gộp dòng trùng sản phẩm, kiểm tra tồn kho, trừ kho nguyên tử trước khi tạo (lỗi thì hoàn kho), gán đúng nhân viên phụ trách và ghi lịch sử.
 fastify.post('/orders/add', { preHandler: staff }, async (req, reply) => {
   const db = fastify.mongo.db
   const { customerId, note } = req.body
@@ -2406,6 +2430,7 @@ fastify.post('/orders/add', { preHandler: staff }, async (req, reply) => {
   reply.redirect('/orders')
 })
 
+// [Công dụng] Hiển thị form sửa đơn (kiểm tra quyền).
 fastify.get('/orders/edit/:id', { preHandler: staff }, async (req, reply) => {
   const order = await fastify.mongo.db.collection('orders').findOne({ _id: new ObjectId(req.params.id) })
   if (!order) return reply.status(404).send('❌ Không tìm thấy đơn hàng')
@@ -2420,6 +2445,7 @@ fastify.get('/orders/edit/:id', { preHandler: staff }, async (req, reply) => {
 
 // Lưu ý: danh sách sản phẩm trong đơn không chỉnh sửa được ở đây để tránh sai lệch tồn kho.
 // Muốn thay đổi sản phẩm/số lượng, xóa đơn (admin, tự hoàn kho nếu đang xử lý) rồi tạo đơn mới.
+// [Công dụng] Lưu sửa đơn (khách, ghi chú); chỉ admin đổi được người phụ trách và có ghi lịch sử. Không sửa sản phẩm để tránh sai lệch tồn kho.
 fastify.post('/orders/edit/:id', { preHandler: staff }, async (req, reply) => {
   const existingOrder = await fastify.mongo.db.collection('orders').findOne({ _id: new ObjectId(req.params.id) })
   if (!existingOrder) return reply.status(404).send('❌ Không tìm thấy đơn hàng')
@@ -2473,6 +2499,7 @@ fastify.post('/orders/edit/:id', { preHandler: staff }, async (req, reply) => {
 
 // Xác nhận đơn hàng: đây là CRM nên chỉ ghi nhận nhân viên đã xác nhận đơn với khách,
 // không theo dõi quá trình giao dịch thực tế (hoàn tất / hủy). Tồn kho đã trừ lúc tạo đơn nên giữ nguyên.
+// [Công dụng] Xác nhận đơn: đánh dấu confirmed, tự tạo lịch chăm sóc sau bán (7 ngày, 1 tháng) và lịch Đang dùng/Tái mua, ghi lịch sử.
 fastify.get('/orders/confirm/:id', { preHandler: staff }, async (req, reply) => {
   const order = await fastify.mongo.db.collection('orders').findOne({ _id: new ObjectId(req.params.id) })
   if (!order) return reply.status(404).send('❌ Không tìm thấy đơn hàng')
@@ -2525,6 +2552,7 @@ fastify.get('/orders/confirm/:id', { preHandler: staff }, async (req, reply) => 
 
 // CHỈ ADMIN được xóa đơn hàng (trước đây mọi nhân viên đều xóa được, kể cả đơn đã hoàn tất,
 // và không hề để lại dấu vết - rủi ro che giấu doanh thu). Nay giới hạn quyền + ghi log.
+// [Công dụng] Xóa đơn (chỉ Admin): hoàn kho nếu đơn còn đang xử lý, xóa lịch nhắc tự động chờ thực hiện, ghi log để chống che giấu doanh thu.
 fastify.get('/orders/delete/:id', { preHandler: [auth, isAdmin] }, async (req, reply) => {
   const order = await fastify.mongo.db.collection('orders').findOne({ _id: new ObjectId(req.params.id) })
   if (order && order.status === 'open') {
@@ -2548,6 +2576,7 @@ fastify.get('/orders/delete/:id', { preHandler: [auth, isAdmin] }, async (req, r
 })
 
 // ================= PHIẾU BẢO HÀNH (WARRANTIES) - trước là "contracts" =================
+// [Công dụng] Danh sách phiếu bảo hành, tìm theo mã, lọc sắp hết hạn trong 30 ngày.
 fastify.get('/warranties', { preHandler: staff }, async (req, reply) => {
   const searchKeyword = String(req.query.keyword || '').trim()
   const searchRegex = buildContainsRegex(searchKeyword)
@@ -2584,6 +2613,7 @@ fastify.get('/warranties', { preHandler: staff }, async (req, reply) => {
   return reply.view('warranties.pug', { warranties: warrantiesView, user: req.user, searchKeyword, showExpiringOnly })
 })
 
+// [Công dụng] Form tạo bảo hành - chỉ tạo từ đơn hàng, ẩn các sản phẩm đã có phiếu bảo hành.
 fastify.get('/warranties/add', { preHandler: staff }, async (req, reply) => {
   const orderId = req.query.orderId ? normalizeObjectId(req.query.orderId) : null
   let order = null
@@ -2596,10 +2626,6 @@ fastify.get('/warranties/add', { preHandler: staff }, async (req, reply) => {
   }
   // Phiếu bảo hành chỉ được tạo từ đơn hàng (nút "Tạo bảo hành" ở mục đơn hàng bán)
   if (!order) return reply.redirect('/orders')
-  const [customers, products] = await Promise.all([
-    fastify.mongo.db.collection('customers').find(scopeFilter(req, 'assignedTo')).sort({ name: 1 }).toArray(),
-    fastify.mongo.db.collection('products').find().sort({ name: 1 }).toArray()
-  ])
   const defaultPurchaseDate = order ? toDateInputValue(order.createdAt) : ''
 
   // Mỗi sản phẩm trong 1 đơn chỉ được tạo bảo hành 1 lần: loại các sản phẩm đã có phiếu khỏi danh sách chọn
@@ -2613,9 +2639,10 @@ fastify.get('/warranties/add', { preHandler: staff }, async (req, reply) => {
     availableItems = items.filter(i => i.productId && !warrantiedIds.has(String(i.productId)))
     warrantiedItems = items.filter(i => i.productId && warrantiedIds.has(String(i.productId)))
   }
-  return reply.view('warranty_add.pug', { customers, products, order, orderCustomer, defaultPurchaseDate, availableItems, warrantiedItems, user: req.user })
+  return reply.view('warranty_add.pug', { order, orderCustomer, defaultPurchaseDate, availableItems, warrantiedItems, user: req.user })
 })
 
+// [Công dụng] Lưu phiếu bảo hành: kiểm tra sản phẩm thuộc đơn, mỗi sản phẩm/đơn chỉ 1 phiếu, tính ngày hết hạn, ghi lịch sử.
 fastify.post('/warranties/add', { preHandler: staff }, async (req, reply) => {
   const { customerId, productId, purchaseDate, warrantyMonths, status, note, orderId } = req.body
   if (!orderId) return reply.status(400).send('❌ Phiếu bảo hành phải được tạo từ một đơn hàng')
@@ -2624,27 +2651,21 @@ fastify.post('/warranties/add', { preHandler: staff }, async (req, reply) => {
 
   // Nếu tạo từ một đơn hàng, lấy đúng tên sản phẩm đã bán trong đơn (dữ liệu gốc, đáng tin
   // hơn việc tra lại kho vì sản phẩm trong kho có thể đã đổi tên/bị xóa sau khi bán).
-  let productName = 'Chưa rõ sản phẩm'
   const resolvedProductId = productId ? normalizeObjectId(productId) : null
-  if (orderId) {
-    const orderObjectId = normalizeObjectId(orderId)
-    const order = await fastify.mongo.db.collection('orders').findOne({ _id: orderObjectId })
-    const item = order && (order.items || []).find(i => i.productId && String(i.productId) === String(productId))
-    if (!item) return reply.status(400).send('❌ Sản phẩm này không thuộc đơn hàng đã chọn')
+  const orderObjectId = normalizeObjectId(orderId)
+  const order = await fastify.mongo.db.collection('orders').findOne({ _id: orderObjectId })
+  const item = order && (order.items || []).find(i => i.productId && String(i.productId) === String(productId))
+  if (!item) return reply.status(400).send('❌ Sản phẩm này không thuộc đơn hàng đã chọn')
 
-    // Mỗi sản phẩm trong mỗi đơn hàng chỉ được tạo bảo hành 1 lần
-    const duplicate = await fastify.mongo.db.collection('warranties').findOne({
-      orderId: orderObjectId,
-      productId: resolvedProductId
-    })
-    if (duplicate) {
-      return reply.status(400).send(`❌ Sản phẩm "${item.productName}" trong đơn hàng này đã có phiếu bảo hành ${duplicate.warrantyCode}, không thể tạo thêm`)
-    }
-    productName = item.productName
-  } else if (resolvedProductId) {
-    const product = await fastify.mongo.db.collection('products').findOne({ _id: resolvedProductId })
-    if (product) productName = product.name
+  // Mỗi sản phẩm trong mỗi đơn hàng chỉ được tạo bảo hành 1 lần
+  const duplicate = await fastify.mongo.db.collection('warranties').findOne({
+    orderId: orderObjectId,
+    productId: resolvedProductId
+  })
+  if (duplicate) {
+    return reply.status(400).send(`❌ Sản phẩm "${item.productName}" trong đơn hàng này đã có phiếu bảo hành ${duplicate.warrantyCode}, không thể tạo thêm`)
   }
+  const productName = item.productName
 
   const owner = await resolveOwner(fastify.mongo.db, customerId, req.user.id)
   const warrantyCode = `BH-${Date.now().toString().slice(-6)}`
@@ -2652,7 +2673,7 @@ fastify.post('/warranties/add', { preHandler: staff }, async (req, reply) => {
   await fastify.mongo.db.collection('warranties').insertOne({
     warrantyCode,
     customerId: normalizeObjectId(customerId),
-    orderId: orderId ? normalizeObjectId(orderId) : null,
+    orderId: normalizeObjectId(orderId),
     productId: resolvedProductId,
     productName,
     purchaseDate: purchase,
@@ -2675,6 +2696,7 @@ fastify.post('/warranties/add', { preHandler: staff }, async (req, reply) => {
   reply.redirect('/warranties')
 })
 
+// [Công dụng] Hiển thị form sửa phiếu bảo hành (kiểm tra quyền).
 fastify.get('/warranties/edit/:id', { preHandler: staff }, async (req, reply) => {
   const warranty = await fastify.mongo.db.collection('warranties').findOne({ _id: new ObjectId(req.params.id) })
   if (!warranty) return reply.status(404).send('❌ Không tìm thấy phiếu bảo hành')
@@ -2686,6 +2708,7 @@ fastify.get('/warranties/edit/:id', { preHandler: staff }, async (req, reply) =>
   return reply.view('warranty_edit.pug', { warranty, customers, products, user: req.user })
 })
 
+// [Công dụng] Lưu sửa bảo hành: chống trùng sản phẩm trong cùng đơn, tính lại ngày hết hạn, ghi log khi đổi trạng thái.
 fastify.post('/warranties/edit/:id', { preHandler: staff }, async (req, reply) => {
   const { customerId, productId, purchaseDate, warrantyMonths, status, note } = req.body
   const existing = await fastify.mongo.db.collection('warranties').findOne({ _id: new ObjectId(req.params.id) })
@@ -2737,6 +2760,7 @@ fastify.post('/warranties/edit/:id', { preHandler: staff }, async (req, reply) =
   reply.redirect('/warranties')
 })
 
+// [Công dụng] Xóa phiếu bảo hành (chỉ Admin).
 fastify.get('/warranties/delete/:id', { preHandler: [auth, isAdmin] }, async (req, reply) => {
   await fastify.mongo.db.collection('warranties').deleteOne({ _id: new ObjectId(req.params.id) })
   reply.redirect('/warranties')
@@ -2747,6 +2771,7 @@ fastify.get('/warranties/delete/:id', { preHandler: [auth, isAdmin] }, async (re
 // Mọi truy vấn đều lấy customerId từ DB theo tài khoản đang đăng nhập, KHÔNG nhận từ URL/form
 // => khách này không thể xem dữ liệu của khách khác.
 
+// [Công dụng] Cổng khách: khách xem đơn của CHÍNH MÌNH (customerId lấy từ DB theo tài khoản, không nhận từ URL).
 fastify.get('/my/orders', { preHandler: [auth, customerOnly] }, async (req, reply) => {
   const customer = await getMyCustomer(req)
   const orders = customer
@@ -2760,6 +2785,7 @@ fastify.get('/my/orders', { preHandler: [auth, customerOnly] }, async (req, repl
   })
 })
 
+// [Công dụng] Cổng khách: khách xem phiếu bảo hành của chính mình.
 fastify.get('/my/warranties', { preHandler: [auth, customerOnly] }, async (req, reply) => {
   const customer = await getMyCustomer(req)
   const warranties = customer
@@ -2783,6 +2809,7 @@ fastify.get('/my/warranties', { preHandler: [auth, customerOnly] }, async (req, 
 //   xác nhận -> xử lý -> hoàn thành -> đóng. Mỗi bước chỉ đi đúng thứ tự, ghi vào
 //   "history" của khiếu nại và vào lịch sử chăm sóc (activities) của khách hàng.
 
+// [Công dụng] Luồng trạng thái khiếu nại: Mới gửi -> Đã xác nhận -> Đang xử lý -> Hoàn thành -> Đã đóng; khách chỉ sửa/xóa khi còn 'Mới gửi'.
 const COMPLAINT_STATUS = {
   NEW: 'Mới gửi',
   ACK: 'Đã xác nhận',
@@ -2791,6 +2818,7 @@ const COMPLAINT_STATUS = {
   CLOSED: 'Đã đóng'
 }
 const COMPLAINT_STATUS_LIST = Object.values(COMPLAINT_STATUS)
+// [Công dụng] Phân loại khiếu nại và giới hạn độ dài tiêu đề/nội dung/ghi chú xử lý.
 const COMPLAINT_CATEGORIES = [
   'Chất lượng sản phẩm',
   'Bảo hành / sửa chữa',
@@ -2804,6 +2832,7 @@ const COMPLAINT_CONTENT_MAX = 2000
 const COMPLAINT_NOTE_MAX = 1000
 
 // Các bước xử lý của nhân viên: mỗi bước chỉ chạy được khi khiếu nại đang ở đúng trạng thái "from"
+// [Công dụng] Các bước xử lý của nhân viên; mỗi bước chỉ chạy được khi khiếu nại đang ở đúng trạng thái 'from' (đi đúng thứ tự).
 const COMPLAINT_ACTIONS = {
   confirm: { from: COMPLAINT_STATUS.NEW, to: COMPLAINT_STATUS.ACK, label: 'Xác nhận khiếu nại', requireNote: false },
   process: { from: COMPLAINT_STATUS.ACK, to: COMPLAINT_STATUS.PROCESSING, label: 'Bắt đầu xử lý', requireNote: false },
@@ -2811,6 +2840,7 @@ const COMPLAINT_ACTIONS = {
   close: { from: COMPLAINT_STATUS.DONE, to: COMPLAINT_STATUS.CLOSED, label: 'Đóng khiếu nại', requireNote: false }
 }
 
+// [Công dụng] Định dạng ngày giờ kiểu Việt Nam, giá trị lỗi trả chuỗi rỗng.
 function formatDateTime(value) {
   if (!value) return ''
   const d = new Date(value)
@@ -2819,16 +2849,19 @@ function formatDateTime(value) {
 
 // ---------- Giờ làm việc & tự động phản hồi khiếu nại ngoài giờ ----------
 // Giờ hành chính 8h-18h, tính theo giờ Việt Nam (không phụ thuộc múi giờ của máy chủ).
+// [Công dụng] Giờ làm việc 8h-18h theo giờ Việt Nam, không phụ thuộc múi giờ máy chủ.
 const WORK_HOUR_START = 8
 const WORK_HOUR_END = 18
 const WORK_TIMEZONE = 'Asia/Ho_Chi_Minh'
 
+// [Công dụng] Lấy giờ hiện tại theo múi giờ Việt Nam.
 function getVietnamHour(date = new Date()) {
   const hour = new Intl.DateTimeFormat('en-GB', { timeZone: WORK_TIMEZONE, hour: 'numeric', hourCycle: 'h23' }).format(date)
   return Number(hour)
 }
 
 // Trả về nội dung tự động phản hồi nếu khiếu nại gửi NGOÀI giờ làm việc, ngược lại trả về null.
+// [Công dụng] Trả nội dung tự động phản hồi nếu khiếu nại gửi NGOÀI giờ làm việc, trong giờ thì trả null.
 function getAfterHoursReply(date = new Date()) {
   const hour = getVietnamHour(date)
   if (hour >= WORK_HOUR_START && hour < WORK_HOUR_END) return null
@@ -2838,16 +2871,19 @@ function getAfterHoursReply(date = new Date()) {
 
 // Nhân viên thấy khiếu nại của khách mình phụ trách + khiếu nại chưa có người phụ trách
 // (để có người nhận). Admin thấy tất cả.
+// [Công dụng] Bộ lọc khiếu nại nhân viên được thấy: của khách mình phụ trách + khiếu nại chưa có người nhận; admin thấy tất cả.
 function complaintStaffFilter(req) {
   if (req.user.role === 'admin') return {}
   return { $or: [{ assignedTo: normalizeObjectId(req.user.id) }, { assignedTo: null }] }
 }
 
+// [Công dụng] Kiểm tra nhân viên có quyền xử lý khiếu nại này không.
 function canStaffAccessComplaint(req, complaint) {
   if (req.user.role === 'admin') return true
   return !complaint.assignedTo || complaint.assignedTo.toString() === String(req.user.id)
 }
 
+// [Công dụng] Chuẩn bị dữ liệu 1 khiếu nại để hiển thị (mã đơn, ngày giờ, lịch sử xử lý).
 function complaintView(c, orderCode) {
   return {
     ...c,
@@ -2858,6 +2894,7 @@ function complaintView(c, orderCode) {
   }
 }
 
+// [Công dụng] Gắn mã đơn hàng liên quan vào danh sách khiếu nại để hiển thị.
 async function complaintsWithOrderCode(db, complaints) {
   const orderIds = [...new Set(complaints.filter(c => c.orderId).map(c => String(c.orderId)))]
     .map(id => new ObjectId(id))
@@ -2869,6 +2906,7 @@ async function complaintsWithOrderCode(db, complaints) {
 }
 
 // Đơn hàng đã xác nhận của khách (để khách chọn đơn liên quan khi khiếu nại)
+// [Công dụng] Lấy đơn đã xác nhận của khách để khách chọn đơn liên quan khi khiếu nại.
 async function getComplaintOrderOptions(db, customer) {
   const orders = await db.collection('orders')
     .find({ customerId: customer._id, status: 'confirmed' })
@@ -2880,6 +2918,7 @@ async function getComplaintOrderOptions(db, customer) {
 }
 
 // Đọc + kiểm tra dữ liệu form của khách. Trả về { data } hoặc { error, form }.
+// [Công dụng] Đọc và kiểm tra dữ liệu form khiếu nại (độ dài, đơn hàng phải là của chính khách).
 async function parseComplaintForm(db, customer, body) {
   const form = {
     category: COMPLAINT_CATEGORIES.includes(body.category) ? body.category : 'Khác',
@@ -2904,8 +2943,10 @@ async function parseComplaintForm(db, customer, body) {
 }
 
 // ---------- PHÍA KHÁCH HÀNG ----------
+// [Công dụng] Thông báo lỗi khi tài khoản chưa liên kết hồ sơ khách. Tiếp theo là các route phía KHÁCH HÀNG của khiếu nại.
 const NO_CUSTOMER_MSG = '❌ Tài khoản chưa được liên kết với hồ sơ khách hàng. Vui lòng liên hệ cửa hàng.'
 
+// [Công dụng] Danh sách khiếu nại của khách.
 fastify.get('/my/complaints', { preHandler: [auth, customerOnly] }, async (req, reply) => {
   const db = fastify.mongo.db
   const customer = await getMyCustomer(req)
@@ -2920,6 +2961,7 @@ fastify.get('/my/complaints', { preHandler: [auth, customerOnly] }, async (req, 
   })
 })
 
+// [Công dụng] Hiển thị form gửi khiếu nại.
 fastify.get('/my/complaints/add', { preHandler: [auth, customerOnly] }, async (req, reply) => {
   const customer = await getMyCustomer(req)
   if (!customer) return reply.status(404).send(NO_CUSTOMER_MSG)
@@ -2931,6 +2973,7 @@ fastify.get('/my/complaints/add', { preHandler: [auth, customerOnly] }, async (r
   })
 })
 
+// [Công dụng] Khách gửi khiếu nại; ngoài giờ làm việc hệ thống tự phản hồi, giao cho nhân viên phụ trách và ghi lịch sử.
 fastify.post('/my/complaints/add', { preHandler: [auth, customerOnly] }, async (req, reply) => {
   const db = fastify.mongo.db
   const customer = await getMyCustomer(req)
@@ -2978,6 +3021,7 @@ fastify.post('/my/complaints/add', { preHandler: [auth, customerOnly] }, async (
 })
 
 // Lấy khiếu nại của CHÍNH khách đang đăng nhập (customerId lấy từ DB, không nhận từ URL/form)
+// [Công dụng] Lấy khiếu nại của CHÍNH khách đang đăng nhập (chặn xem khiếu nại của người khác).
 async function findMyComplaint(req) {
   const customer = await getMyCustomer(req)
   const id = normalizeObjectId(req.params.id)
@@ -2986,6 +3030,7 @@ async function findMyComplaint(req) {
   return { customer, complaint }
 }
 
+// [Công dụng] Hiển thị form sửa khiếu nại (chỉ khi còn 'Mới gửi').
 fastify.get('/my/complaints/edit/:id', { preHandler: [auth, customerOnly] }, async (req, reply) => {
   const { customer, complaint } = await findMyComplaint(req)
   if (!complaint) return reply.status(404).send('❌ Không tìm thấy khiếu nại')
@@ -3004,6 +3049,7 @@ fastify.get('/my/complaints/edit/:id', { preHandler: [auth, customerOnly] }, asy
   })
 })
 
+// [Công dụng] Lưu sửa khiếu nại; điều kiện trạng thái nằm trong câu lệnh update để chống lệch khi nhân viên vừa xác nhận.
 fastify.post('/my/complaints/edit/:id', { preHandler: [auth, customerOnly] }, async (req, reply) => {
   const db = fastify.mongo.db
   const { customer, complaint } = await findMyComplaint(req)
@@ -3039,6 +3085,7 @@ fastify.post('/my/complaints/edit/:id', { preHandler: [auth, customerOnly] }, as
   reply.redirect(`/my/complaints/${complaint._id}`)
 })
 
+// [Công dụng] Khách xóa khiếu nại (chỉ khi nhân viên chưa xác nhận).
 fastify.post('/my/complaints/delete/:id', { preHandler: [auth, customerOnly] }, async (req, reply) => {
   const db = fastify.mongo.db
   const { customer, complaint } = await findMyComplaint(req)
@@ -3058,6 +3105,7 @@ fastify.post('/my/complaints/delete/:id', { preHandler: [auth, customerOnly] }, 
   reply.redirect('/my/complaints')
 })
 
+// [Công dụng] Chi tiết khiếu nại phía khách, kèm thông báo tự động nếu gửi ngoài giờ.
 fastify.get('/my/complaints/:id', { preHandler: [auth, customerOnly] }, async (req, reply) => {
   const { customer, complaint } = await findMyComplaint(req)
   if (!complaint) return reply.status(404).send('❌ Không tìm thấy khiếu nại')
@@ -3072,6 +3120,7 @@ fastify.get('/my/complaints/:id', { preHandler: [auth, customerOnly] }, async (r
 })
 
 // ---------- PHÍA NHÂN VIÊN PHỤ TRÁCH / ADMIN ----------
+// [Công dụng] Danh sách khiếu nại phía nhân viên/admin, lọc theo trạng thái kèm số đếm.
 fastify.get('/complaints', { preHandler: staff }, async (req, reply) => {
   const db = fastify.mongo.db
   const scope = complaintStaffFilter(req)
@@ -3104,6 +3153,7 @@ fastify.get('/complaints', { preHandler: staff }, async (req, reply) => {
   })
 })
 
+// [Công dụng] Chi tiết khiếu nại phía nhân viên và bước xử lý tiếp theo hợp lệ.
 fastify.get('/complaints/detail/:id', { preHandler: staff }, async (req, reply) => {
   const db = fastify.mongo.db
   const id = normalizeObjectId(req.params.id)
@@ -3134,6 +3184,7 @@ fastify.get('/complaints/detail/:id', { preHandler: staff }, async (req, reply) 
 })
 
 // Một route xử lý cả 4 bước: confirm | process | complete | close
+// [Công dụng] Một route xử lý cả 4 bước (confirm | process | complete | close): kiểm tra thứ tự, bắt buộc nhập kết quả khi hoàn thành, ghi lịch sử.
 fastify.post('/complaints/:id/:action', { preHandler: staff }, async (req, reply) => {
   const db = fastify.mongo.db
   const rule = COMPLAINT_ACTIONS[req.params.action]
@@ -3194,11 +3245,13 @@ fastify.post('/complaints/:id/:action', { preHandler: staff }, async (req, reply
 //   - Nhân viên: chỉ khách hàng do mình phụ trách.
 // Chỉ khách hàng ĐÃ CÓ TÀI KHOẢN đăng nhập (customers.userId) mới nhận được thông báo.
 
+// [Công dụng] Cấu hình thông báo gửi khách (tri ân, khuyến mãi, sản phẩm mới...): loại, đối tượng nhận, giới hạn độ dài. Phạm vi gửi do SERVER ép theo vai trò; chỉ khách đã có tài khoản mới nhận được.
 const ANNOUNCEMENT_TYPES = ['Chương trình tri ân', 'Khuyến mãi', 'Sản phẩm mới', 'Thông báo chung']
 const ANNOUNCEMENT_AUDIENCES = ['all', 'birthday'] // all = toàn bộ trong phạm vi quyền | birthday = sinh nhật tháng này
 const ANNOUNCEMENT_TITLE_MAX = 150
 const ANNOUNCEMENT_CONTENT_MAX = 3000
 
+// [Công dụng] Tạo index cho bảng người nhận thông báo (mỗi khách chỉ 1 bản ghi / thông báo, truy vấn nhanh).
 async function ensureAnnouncementIndexes() {
   try {
     const col = fastify.mongo.db.collection('announcement_recipients')
@@ -3211,6 +3264,7 @@ async function ensureAnnouncementIndexes() {
 }
 
 // Số thông báo chưa đọc của khách (hiển thị trên menu bên trái, nạp trong hook reply.view)
+// [Công dụng] Đếm thông báo chưa đọc của khách để hiện huy hiệu trên menu.
 async function getUnreadAnnouncementCount(userId) {
   try {
     const db = fastify.mongo.db
@@ -3225,11 +3279,13 @@ async function getUnreadAnnouncementCount(userId) {
   }
 }
 
+// [Công dụng] Tạo chữ mô tả đối tượng nhận thông báo theo vai trò người gửi.
 function announcementAudienceText(req, audience) {
   const scope = req.user.role === 'admin' ? 'Tất cả khách hàng' : 'Khách hàng tôi phụ trách'
   return audience === 'birthday' ? `${scope} có sinh nhật tháng ${new Date().getMonth() + 1}` : scope
 }
 
+// [Công dụng] Dữ liệu dùng chung cho form soạn thông báo.
 function announcementFormData(req, form, error) {
   return {
     user: req.user,
@@ -3246,6 +3302,7 @@ function announcementFormData(req, form, error) {
   }
 }
 
+// [Công dụng] Chuẩn bị dữ liệu 1 thông báo để hiển thị (ngày giờ, hạn áp dụng, đã hết hạn chưa).
 function announcementView(a) {
   return {
     ...a,
@@ -3256,12 +3313,14 @@ function announcementView(a) {
 }
 
 // Admin xem/xóa mọi thông báo; nhân viên chỉ thao tác trên thông báo do chính mình gửi
+// [Công dụng] Admin quản lý mọi thông báo; nhân viên chỉ thông báo do chính mình gửi.
 function canManageAnnouncement(req, announcement) {
   if (req.user.role === 'admin') return true
   return !!announcement.createdBy && announcement.createdBy.toString() === String(req.user.id)
 }
 
 // ---------- PHÍA NHÂN VIÊN / ADMIN ----------
+// [Công dụng] Danh sách thông báo đã gửi kèm thống kê số khách đã nhận/đã đọc.
 fastify.get('/announcements', { preHandler: staff }, async (req, reply) => {
   const db = fastify.mongo.db
   const filter = req.user.role === 'admin' ? {} : { createdBy: normalizeObjectId(req.user.id) }
@@ -3285,10 +3344,12 @@ fastify.get('/announcements', { preHandler: staff }, async (req, reply) => {
   })
 })
 
+// [Công dụng] Hiển thị form soạn thông báo.
 fastify.get('/announcements/add', { preHandler: staff }, async (req, reply) => {
   return reply.view('announcement_form.pug', announcementFormData(req, { type: ANNOUNCEMENT_TYPES[0], audience: 'all' }))
 })
 
+// [Công dụng] Gửi thông báo: kiểm tra dữ liệu, xác định khách nhận theo phạm vi quyền, tạo bản ghi người nhận và ghi lịch sử lên hồ sơ từng khách.
 fastify.post('/announcements/add', { preHandler: staff }, async (req, reply) => {
   const db = fastify.mongo.db
   const body = req.body || {}
@@ -3363,6 +3424,7 @@ fastify.post('/announcements/add', { preHandler: staff }, async (req, reply) => 
   reply.redirect(`/announcements/detail/${insertedId}`)
 })
 
+// [Công dụng] Chi tiết thông báo và danh sách khách đã đọc/chưa đọc.
 fastify.get('/announcements/detail/:id', { preHandler: staff }, async (req, reply) => {
   const db = fastify.mongo.db
   const id = normalizeObjectId(req.params.id)
@@ -3398,6 +3460,7 @@ fastify.get('/announcements/detail/:id', { preHandler: staff }, async (req, repl
 })
 
 // Thu hồi (xóa) thông báo: khách sẽ không còn thấy thông báo này nữa
+// [Công dụng] Thu hồi (xóa) thông báo, khách không còn thấy nữa.
 fastify.post('/announcements/delete/:id', { preHandler: staff }, async (req, reply) => {
   const db = fastify.mongo.db
   const id = normalizeObjectId(req.params.id)
@@ -3413,6 +3476,7 @@ fastify.post('/announcements/delete/:id', { preHandler: staff }, async (req, rep
 })
 
 // ---------- PHÍA KHÁCH HÀNG ----------
+// [Công dụng] Danh sách thông báo của khách.
 fastify.get('/my/announcements', { preHandler: [auth, customerOnly] }, async (req, reply) => {
   const db = fastify.mongo.db
   const customer = await getMyCustomer(req)
@@ -3435,6 +3499,7 @@ fastify.get('/my/announcements', { preHandler: [auth, customerOnly] }, async (re
 })
 
 // Mở thông báo = đánh dấu đã đọc. Chỉ xem được thông báo ĐÃ GỬI CHO CHÍNH MÌNH (kiểm tra qua bản ghi recipient).
+// [Công dụng] Khách mở thông báo = đánh dấu đã đọc; chỉ xem được thông báo đã gửi cho chính mình.
 fastify.get('/my/announcements/:id', { preHandler: [auth, customerOnly] }, async (req, reply) => {
   const db = fastify.mongo.db
   const customer = await getMyCustomer(req)
@@ -3452,15 +3517,15 @@ fastify.get('/my/announcements/:id', { preHandler: [auth, customerOnly] }, async
     )
   }
 
-  // Cập nhật lại số chưa đọc trên menu: trang này tự tính lại sau khi đã đánh dấu đọc
+  // Số thông báo chưa đọc trên menu do hook reply.view tự nạp (chạy sau khi đã đánh dấu đọc)
   return reply.view('announcement_detail.pug', {
     user: req.user,
-    announcement: announcementView(announcement),
-    unreadAnnouncementCount: await getUnreadAnnouncementCount(req.user.id)
+    announcement: announcementView(announcement)
   })
 })
 
 // ================= THÔNG TIN TÀI KHOẢN (PROFILE) =================
+// [Công dụng] Trang thông tin tài khoản: khách thấy hồ sơ + số đơn/bảo hành; nhân viên thấy số khách và đơn mình phụ trách.
 fastify.get('/profile', { preHandler: [auth] }, async (req, reply) => {
   const account = await fastify.mongo.db.collection('users').findOne({ _id: new ObjectId(req.user.id) })
 
@@ -3482,6 +3547,7 @@ fastify.get('/profile', { preHandler: [auth] }, async (req, reply) => {
 })
 
 // Khách hàng tự cập nhật thông tin liên hệ của mình
+// [Công dụng] Form khách tự cập nhật thông tin liên hệ.
 fastify.get('/profile/edit', { preHandler: [auth, customerOnly] }, async (req, reply) => {
   const customer = await getMyCustomer(req)
   if (!customer) {
@@ -3490,6 +3556,7 @@ fastify.get('/profile/edit', { preHandler: [auth, customerOnly] }, async (req, r
   return reply.view('profile_edit.pug', { user: req.user, customer, error: null })
 })
 
+// [Công dụng] Lưu thông tin liên hệ của khách (không sửa mã KH, người phụ trách, ghi chú nội bộ), đồng bộ lịch sinh nhật và cấp lại token để tên hiển thị cập nhật ngay.
 fastify.post('/profile/edit', { preHandler: [auth, customerOnly] }, async (req, reply) => {
   const customer = await getMyCustomer(req)
   if (!customer) {
@@ -3538,10 +3605,12 @@ fastify.post('/profile/edit', { preHandler: [auth, customerOnly] }, async (req, 
 })
 
 // ================= ĐỔI MẬT KHẨU =================
+// [Công dụng] Hiển thị form đổi mật khẩu.
 fastify.get('/change-password', { preHandler: [auth] }, async (req, reply) => {
   return reply.view('change_password.pug', { user: req.user, error: null, success: null })
 })
 
+// [Công dụng] Đổi mật khẩu: kiểm tra mật khẩu cũ, mã hóa mật khẩu mới bằng bcrypt rồi đăng xuất để đăng nhập lại.
 fastify.post('/change-password', { preHandler: [auth] }, async (req, reply) => {
   try {
     const { currentPassword, newPassword, confirmPassword } = req.body
@@ -3590,6 +3659,7 @@ fastify.post('/change-password', { preHandler: [auth] }, async (req, reply) => {
 //   - Đi làm lại: khách trả về đúng chủ cũ (returnToStaffId).
 //   - Nghỉ việc: người cũ rời khỏi hồ sơ khách.
 
+// [Công dụng] Quy trình BÀN GIAO khách khi nhân viên nghỉ phép/nghỉ việc/đi làm lại: gửi yêu cầu -> admin duyệt/từ chối -> khách chuyển cho nhân viên phụ; mọi lần bàn giao ghi vào handover_logs.
 const HANDOVER_STATUS = { PENDING: 'Chờ duyệt', APPROVED: 'Đã duyệt', REJECTED: 'Từ chối', CANCELED: 'Đã hủy' }
 const HANDOVER_STATUS_LIST = Object.values(HANDOVER_STATUS)
 const HANDOVER_REASONS = ['Nghỉ phép', 'Nghỉ việc', 'Đi làm lại']
@@ -3599,15 +3669,18 @@ const HANDOVER_RETURN = 'Đi làm lại'
 // 'available' = đang làm việc (mặc định khi chưa có trường này), 'on_leave' = tạm vắng.
 // Chỉ nhân viên đang làm việc mới được nhận khách bàn giao; nếu cả chuyên quản và người phụ đều vắng
 // thì khách về "kho chờ admin phân công" (customers.pendingReassign = true, assignedTo = null).
+// [Công dụng] Trạng thái làm việc của nhân viên (đang làm / tạm vắng) và tên 'kho chờ admin phân công' cho khách không có ai nhận.
 const STAFF_AVAILABLE = 'available'
 const STAFF_AWAY = 'on_leave'
 const POOL_NAME = 'Chờ admin phân công'
 const POOL_FIELDS_UNSET = { pendingReassign: '', pendingReassignAt: '', pendingReassignReason: '' }
 
+// [Công dụng] Kiểm tra nhân viên có đang làm việc không (mặc định là có).
 function isStaffAvailable(account) {
   return !!account && account.availability !== STAFF_AWAY
 }
 
+// [Công dụng] Đặt trạng thái làm việc (tạm vắng kèm ngày nghỉ / đi làm lại).
 async function setStaffAvailability(db, staffId, status, extra = {}) {
   const id = normalizeObjectId(staffId)
   if (!id) return
@@ -3623,6 +3696,7 @@ async function setStaffAvailability(db, staffId, status, extra = {}) {
   }
 }
 
+// [Công dụng] Lấy trạng thái làm việc của người đang đăng nhập (hiện nút 'Tôi đã đi làm lại').
 async function getMyAvailability(userId) {
   try {
     const u = await fastify.mongo.db.collection('users').findOne({ _id: normalizeObjectId(userId) }, { projection: { availability: 1 } })
@@ -3638,6 +3712,7 @@ async function getMyAvailability(userId) {
 //  - Hôm nay: việc có ngày hẹn đúng hôm nay.  - Quá hạn: việc chưa làm có ngày hẹn trước hôm nay (chỉ có ở tab "Chờ thực hiện").
 //  - due: hôm nay + quá hạn, dùng cho huy hiệu trên menu (tổng số việc nhân viên cần làm ngay).
 //  - Tuần này: từ thứ Hai đến Chủ nhật của tuần hiện tại.  - Tháng này: từ ngày 1 đến ngày cuối tháng.
+// [Công dụng] Tính khoảng ngày hôm nay / quá hạn / tuần này / tháng này để lọc nhắc lịch (dueDate là chuỗi yyyy-mm-dd nên so sánh chuỗi đúng thứ tự).
 function reminderPeriodRanges() {
   const now = new Date()
   const today = toLocalDateString(now)
@@ -3656,6 +3731,7 @@ function reminderPeriodRanges() {
 }
 
 // Số việc chăm sóc cần làm ngay (hôm nay + quá hạn) của người đang đăng nhập -> huy hiệu trên menu
+// [Công dụng] Đếm việc chăm sóc cần làm ngay (hôm nay + quá hạn) để hiện huy hiệu trên menu.
 async function countTodayReminders(req) {
   try {
     return await fastify.mongo.db.collection('reminders').countDocuments({
@@ -3671,6 +3747,7 @@ async function countTodayReminders(req) {
 
 // Nhân viên (role 'user') CHƯA có nhân viên chăm sóc phụ: chưa chỉ định, người phụ đã bị xóa, hoặc tự đặt mình làm phụ.
 // Không lưu riêng: tính trực tiếp từ users.backupStaffId nên luôn đúng ngay khi cấp / sửa / xóa tài khoản.
+// [Công dụng] Tìm nhân viên chưa có người chăm sóc phụ (chưa chỉ định, người phụ đã xóa, hoặc tự đặt mình) để cảnh báo admin.
 async function getStaffWithoutBackup() {
   try {
     const staffAll = await fastify.mongo.db.collection('users').find({ role: { $in: STAFF_ROLES } }, { projection: { name: 1, username: 1, role: 1, backupStaffId: 1 } }).toArray()
@@ -3686,6 +3763,7 @@ async function getStaffWithoutBackup() {
 }
 
 // Số khách hàng CHƯA có nhân viên chuyên quản (assignedTo rỗng) - gồm cả khách đang ở kho chờ phân công
+// [Công dụng] Đếm khách chưa có nhân viên chuyên quản.
 async function countUnassignedCustomers() {
   try {
     return await fastify.mongo.db.collection('customers').countDocuments({ assignedTo: null })
@@ -3696,6 +3774,7 @@ async function countUnassignedCustomers() {
 }
 
 // Số khách đang cần admin xử lý: (1) nằm trong kho chờ phân công, (2) chủ cũ đã đi làm lại nhưng khách chưa được trả
+// [Công dụng] Đếm khách cần admin xử lý: nằm trong kho chờ phân công hoặc chủ cũ đã đi làm lại nhưng chưa được trả khách.
 async function countPendingReassign() {
   try {
     const db = fastify.mongo.db
@@ -3720,6 +3799,7 @@ async function countPendingReassign() {
 }
 
 // Đưa 1 khách về kho chờ admin phân công (chỉ khi khách vẫn đang thuộc fromId). Trả về true nếu chuyển được.
+// [Công dụng] Đưa khách về kho chờ admin phân công khi không có người nhận thay thế.
 async function sendCustomerToPool(db, c, { fromId, fromName, reasonType, returnToStaffId, request, approver, source, note }) {
   const set = { assignedTo: null, pendingReassign: true, pendingReassignAt: new Date(), pendingReassignReason: reasonType, handoverAt: new Date() }
   const update = { $set: set }
@@ -3736,6 +3816,7 @@ async function sendCustomerToPool(db, c, { fromId, fromName, reasonType, returnT
 }
 
 // Map _id -> tên hiển thị của các tài khoản
+// [Công dụng] Tạo bảng tra tên hiển thị theo _id tài khoản.
 async function getStaffNameMap(db, ids) {
   const unique = [...new Set((ids || []).filter(Boolean).map(String))].filter(id => ObjectId.isValid(id)).map(id => new ObjectId(id))
   if (!unique.length) return new Map()
@@ -3744,6 +3825,7 @@ async function getStaffNameMap(db, ids) {
 }
 
 // Map _id -> tài khoản NỘI BỘ còn tồn tại (admin / nhân viên)
+// [Công dụng] Tạo bảng tra các tài khoản nội bộ còn tồn tại theo _id.
 async function getValidStaffMap(db, ids) {
   const unique = [...new Set((ids || []).filter(Boolean).map(String))].filter(id => ObjectId.isValid(id)).map(id => new ObjectId(id))
   if (!unique.length) return new Map()
@@ -3751,6 +3833,7 @@ async function getValidStaffMap(db, ids) {
   return new Map(list.map(u => [u._id.toString(), u]))
 }
 
+// [Công dụng] Đếm yêu cầu bàn giao đang chờ duyệt (huy hiệu cho admin).
 async function countPendingHandovers() {
   try {
     return await fastify.mongo.db.collection('handover_requests').countDocuments({ status: HANDOVER_STATUS.PENDING })
@@ -3762,6 +3845,7 @@ async function countPendingHandovers() {
 
 // Chuyển dữ liệu đang xử lý của các khách hàng sang người mới (chỉ những bản ghi đang gán cho người cũ):
 // đơn hàng, phiếu bảo hành, lịch nhắc chưa xong, khiếu nại chưa đóng. Dữ liệu đã hoàn tất vẫn giữ nguyên.
+// [Công dụng] Chuyển đơn, bảo hành, lịch nhắc chưa xong, khiếu nại chưa đóng của khách sang người phụ trách mới; dữ liệu đã hoàn tất giữ nguyên.
 async function moveCustomerRecords(db, customerIds, fromId, toId) {
   if (!customerIds.length) return
   const byCustomer = { customerId: { $in: customerIds }, assignedTo: fromId }
@@ -3775,6 +3859,7 @@ async function moveCustomerRecords(db, customerIds, fromId, toId) {
 }
 
 // Ghi 1 dòng lịch sử bàn giao + 1 dòng vào lịch sử chăm sóc của khách hàng
+// [Công dụng] Ghi 1 dòng lịch sử bàn giao và 1 dòng vào lịch sử chăm sóc của khách.
 async function recordHandover(db, { request, customer, fromId, fromName, toId, toName, reasonType, approver, source, note }) {
   await db.collection('handover_logs').insertOne({
     requestId: request ? request._id : null,
@@ -3805,6 +3890,7 @@ async function recordHandover(db, { request, customer, fromId, fromName, toId, t
 
 // Admin xóa tài khoản nhân viên = nghỉ hẳn: khách do người đó chuyên quản được chuyển cho nhân viên phụ của họ
 // (nếu có), không có thì về "chưa phân công". Người bị xóa cũng được gỡ khỏi vị trí phụ của người khác.
+// [Công dụng] Khi admin xóa tài khoản nhân viên: khách chuyển cho người phụ (hoặc về kho chờ), gỡ các tham chiếu và hủy yêu cầu đang chờ.
 async function handoverOnAccountRemoval(db, removed, admin) {
   const customersCol = db.collection('customers')
   const owned = await customersCol.find({ assignedTo: removed._id }).toArray()
@@ -3841,6 +3927,7 @@ async function handoverOnAccountRemoval(db, removed, admin) {
   )
 }
 
+// [Công dụng] Kiểm tra quyền xem yêu cầu bàn giao (admin, người bàn giao, người tạo).
 function canViewHandover(req, request) {
   if (req.user.role === 'admin') return true
   const me = String(req.user.id)
@@ -3848,6 +3935,7 @@ function canViewHandover(req, request) {
 }
 
 // Nhân viên phụ hợp lệ (còn tồn tại, khác chính mình) của 1 nhân viên; null nếu chưa có
+// [Công dụng] Lấy nhân viên phụ hợp lệ của 1 nhân viên, chưa có thì trả null.
 async function getBackupAccount(db, staffAccountOrId) {
   const account = staffAccountOrId && staffAccountOrId._id ? staffAccountOrId : await db.collection('users').findOne({ _id: normalizeObjectId(staffAccountOrId) })
   if (!account || !account.backupStaffId || String(account.backupStaffId) === String(account._id)) return null
@@ -3856,6 +3944,7 @@ async function getBackupAccount(db, staffAccountOrId) {
 
 // Danh sách khách mà nhân viên đang chuyên quản; đánh dấu khách đã nằm trong 1 yêu cầu đang chờ duyệt.
 // returnMode = true: chỉ các khách đang giữ hộ (có returnToStaffId) để trả về chủ cũ.
+// [Công dụng] Lấy danh sách khách có thể bàn giao, đánh dấu khách đã nằm trong yêu cầu đang chờ; returnMode chỉ lấy khách đang giữ hộ để trả chủ cũ.
 async function loadHandoverCandidates(db, fromId, returnMode = false) {
   const pending = await db.collection('handover_requests')
     .find({ status: HANDOVER_STATUS.PENDING, fromStaffId: fromId }, { projection: { customerIds: 1 } }).toArray()
@@ -3874,14 +3963,14 @@ async function loadHandoverCandidates(db, fromId, returnMode = false) {
   }))
 }
 
-async function buildHandoverForm(req, { fromIdRaw, form, error, returnMode } = {}) {
+// [Công dụng] Dữ liệu cho form tạo yêu cầu bàn giao.
+async function buildHandoverForm(req, { fromIdRaw, form, error } = {}) {
   const db = fastify.mongo.db
   const isAdminUser = req.user.role === 'admin'
   const fromId = isAdminUser ? normalizeObjectId(fromIdRaw) : normalizeObjectId(req.user.id)
   const staffList = isAdminUser
     ? await db.collection('users').find({ role: { $in: STAFF_ROLES } }).sort({ name: 1 }).toArray()
     : []
-  const isReturn = returnMode !== undefined ? !!returnMode : (form && form.reasonType === HANDOVER_RETURN)
   const candidates = fromId ? await loadHandoverCandidates(db, fromId, false) : []
   const returnCandidates = fromId ? await loadHandoverCandidates(db, fromId, true) : []
   const fromAccount = fromId ? await db.collection('users').findOne({ _id: fromId, role: { $in: STAFF_ROLES } }) : null
@@ -3892,7 +3981,6 @@ async function buildHandoverForm(req, { fromIdRaw, form, error, returnMode } = {
     fromStaffId: fromId ? String(fromId) : '',
     candidates,
     returnCandidates,
-    isReturn,
     backupName: backup ? (backup.name || backup.username) : '',
     hasBackup: !!backup && isStaffAvailable(backup),
     backupAway: !!backup && !isStaffAvailable(backup),
@@ -3903,6 +3991,7 @@ async function buildHandoverForm(req, { fromIdRaw, form, error, returnMode } = {
 }
 
 // ---------- Danh sách yêu cầu ----------
+// [Công dụng] Danh sách yêu cầu bàn giao, lọc theo trạng thái kèm số đếm.
 fastify.get('/handovers', { preHandler: staff }, async (req, reply) => {
   const db = fastify.mongo.db
   const me = normalizeObjectId(req.user.id)
@@ -3931,10 +4020,12 @@ fastify.get('/handovers', { preHandler: staff }, async (req, reply) => {
 })
 
 // ---------- Tạo yêu cầu ----------
+// [Công dụng] Hiển thị form tạo yêu cầu bàn giao.
 fastify.get('/handovers/new', { preHandler: staff }, async (req, reply) => {
   return reply.view('handover_form.pug', await buildHandoverForm(req, { fromIdRaw: req.query.from }))
 })
 
+// [Công dụng] Tạo yêu cầu bàn giao: kiểm tra lý do, ngày nghỉ, khách chọn phải thuộc đúng người bàn giao và chưa nằm trong yêu cầu khác.
 fastify.post('/handovers/new', { preHandler: staff }, async (req, reply) => {
   const db = fastify.mongo.db
   const body = req.body || {}
@@ -3986,6 +4077,7 @@ fastify.post('/handovers/new', { preHandler: staff }, async (req, reply) => {
 
 // ---------- Chi tiết + duyệt ----------
 // Người nhận của từng khách trong 1 yêu cầu (null nếu không xác định được)
+// [Công dụng] Xác định người nhận của từng khách (nghỉ phép/nghỉ việc -> người phụ đang làm việc; đi làm lại -> chủ cũ).
 async function resolveHandoverTargets(db, request, customers) {
   const isReturn = request.reasonType === HANDOVER_RETURN
   if (isReturn) {
@@ -4001,6 +4093,7 @@ async function resolveHandoverTargets(db, request, customers) {
   return () => usable
 }
 
+// [Công dụng] Dữ liệu trang chi tiết yêu cầu: từng khách sẽ chuyển cho ai, cảnh báo thiếu người nhận, quyền duyệt/hủy.
 async function buildHandoverDetail(req, request, extra = {}) {
   const db = fastify.mongo.db
   const ids = request.customerIds || []
@@ -4053,6 +4146,7 @@ async function buildHandoverDetail(req, request, extra = {}) {
   }
 }
 
+// [Công dụng] Tìm yêu cầu bàn giao và kiểm tra quyền xem, trả 404/403 nếu không hợp lệ.
 async function findHandoverForRequest(req, reply) {
   const id = normalizeObjectId(req.params.id)
   const request = id ? await fastify.mongo.db.collection('handover_requests').findOne({ _id: id }) : null
@@ -4061,6 +4155,7 @@ async function findHandoverForRequest(req, reply) {
   return request
 }
 
+// [Công dụng] Xem chi tiết yêu cầu bàn giao.
 fastify.get('/handovers/detail/:id', { preHandler: staff }, async (req, reply) => {
   const request = await findHandoverForRequest(req, reply)
   if (!request) return
@@ -4068,6 +4163,7 @@ fastify.get('/handovers/detail/:id', { preHandler: staff }, async (req, reply) =
   return reply.view('handover_detail.pug', await buildHandoverDetail(req, request, flash))
 })
 
+// [Công dụng] Admin duyệt: nhận yêu cầu nguyên tử, chuyển khách + dữ liệu liên quan, cập nhật trạng thái tạm vắng/đi làm lại; không có người nhận thì khách về kho chờ.
 fastify.post('/handovers/:id/approve', { preHandler: [auth, isAdmin] }, async (req, reply) => {
   const db = fastify.mongo.db
   const request = await findHandoverForRequest(req, reply)
@@ -4159,6 +4255,7 @@ fastify.post('/handovers/:id/approve', { preHandler: [auth, isAdmin] }, async (r
   return reply.redirect(`/handovers/detail/${request._id}?done=${encodeURIComponent(msg)}`)
 })
 
+// [Công dụng] Admin từ chối yêu cầu (bắt buộc nhập lý do).
 fastify.post('/handovers/:id/reject', { preHandler: [auth, isAdmin] }, async (req, reply) => {
   const request = await findHandoverForRequest(req, reply)
   if (!request) return
@@ -4173,6 +4270,7 @@ fastify.post('/handovers/:id/reject', { preHandler: [auth, isAdmin] }, async (re
   return reply.redirect(`/handovers/detail/${request._id}`)
 })
 
+// [Công dụng] Người gửi hủy yêu cầu đang chờ duyệt.
 fastify.post('/handovers/:id/cancel', { preHandler: staff }, async (req, reply) => {
   const request = await findHandoverForRequest(req, reply)
   if (!request) return
@@ -4184,6 +4282,7 @@ fastify.post('/handovers/:id/cancel', { preHandler: staff }, async (req, reply) 
 })
 
 // ---------- Lịch sử bàn giao ----------
+// [Công dụng] Lịch sử các lần bàn giao khách, có tìm kiếm.
 fastify.get('/handovers/history', { preHandler: staff }, async (req, reply) => {
   const db = fastify.mongo.db
   const me = normalizeObjectId(req.user.id)
@@ -4206,6 +4305,7 @@ fastify.get('/handovers/history', { preHandler: staff }, async (req, reply) => {
 //  1. returnGroups: chủ cũ (chuyên quản) ĐÃ ĐI LÀM LẠI (nhân viên tự bấm hoặc admin đổi trạng thái) nhưng khách chưa được trả -> admin xác nhận trả về chủ cũ
 //  2. backupGroups: chủ cũ vẫn vắng nhưng NGƯỜI PHỤ đã đi làm lại -> khách (trong kho hoặc đang ở người giữ hộ khác) được gợi ý giao người phụ giữ hộ
 //  3. poolList: khách trong kho mà cả chuyên quản lẫn người phụ đều vắng / không có -> admin tự chọn người nhận
+// [Công dụng] Gom khách cần admin xử lý thành 3 nhóm: trả về chủ cũ đã đi làm lại, giao cho người phụ giữ hộ, khách trong kho chờ phân công.
 async function buildPoolOverview(db) {
   const staffAll = await db.collection('users').find({ role: { $in: STAFF_ROLES } }).toArray()
   const staffById = new Map(staffAll.map(s => [String(s._id), s]))
@@ -4273,6 +4373,7 @@ async function buildPoolOverview(db) {
   }
 }
 
+// [Công dụng] Trang 'Khách chờ admin phân công'.
 fastify.get('/handovers/pool', { preHandler: [auth, isAdmin] }, async (req, reply) => {
   const overview = await buildPoolOverview(fastify.mongo.db)
   return reply.view('handover_pool.pug', {
@@ -4282,10 +4383,12 @@ fastify.get('/handovers/pool', { preHandler: [auth, isAdmin] }, async (req, repl
   })
 })
 
+// [Công dụng] Hàm tiện ích chuyển về trang kho chờ kèm thông báo thành công/lỗi.
 const poolRedirect = (reply, kind, msg) => reply.redirect(`/handovers/pool?${kind}=${encodeURIComponent(msg)}`)
 const poolUpdateUnset = extra => ({ ...POOL_FIELDS_UNSET, ...extra })
 
 // Admin chọn nhân viên nhận các khách trong kho (tạm thời: vẫn nhớ chủ gốc để trả lại; vĩnh viễn: bỏ liên kết chủ gốc)
+// [Công dụng] Admin chọn nhân viên nhận khách trong kho (tạm thời hoặc vĩnh viễn).
 fastify.post('/handovers/pool/assign', { preHandler: [auth, isAdmin] }, async (req, reply) => {
   const db = fastify.mongo.db
   const body = req.body || {}
@@ -4318,6 +4421,7 @@ fastify.post('/handovers/pool/assign', { preHandler: [auth, isAdmin] }, async (r
 })
 
 // Chủ cũ đã đi làm lại -> admin xác nhận trả toàn bộ khách (đang ở người giữ hộ hoặc trong kho) về chủ cũ
+// [Công dụng] Chủ cũ đã đi làm lại -> admin xác nhận trả toàn bộ khách về chủ cũ.
 fastify.post('/handovers/pool/return/:ownerId', { preHandler: [auth, isAdmin] }, async (req, reply) => {
   const db = fastify.mongo.db
   const ownerId = normalizeObjectId(req.params.ownerId)
@@ -4352,6 +4456,7 @@ fastify.post('/handovers/pool/return/:ownerId', { preHandler: [auth, isAdmin] },
 })
 
 // Chuyên quản còn vắng nhưng người phụ đã đi làm lại -> admin xác nhận giao khách trong kho cho người phụ giữ hộ
+// [Công dụng] Chuyên quản còn vắng nhưng người phụ đã đi làm lại -> giao khách cho người phụ giữ hộ.
 fastify.post('/handovers/pool/backup/:ownerId', { preHandler: [auth, isAdmin] }, async (req, reply) => {
   const db = fastify.mongo.db
   const ownerId = normalizeObjectId(req.params.ownerId)
@@ -4386,6 +4491,7 @@ fastify.post('/handovers/pool/backup/:ownerId', { preHandler: [auth, isAdmin] },
 
 // Đổi trạng thái làm việc. Admin: đổi cho bất kỳ ai. Nhân viên: chỉ tự báo "đã đi làm lại" cho chính mình.
 // Đặt "tạm vắng" bằng tay KHÔNG tự chuyển khách - muốn chuyển khách hãy tạo yêu cầu bàn giao.
+// [Công dụng] Đổi trạng thái làm việc: admin đổi cho bất kỳ ai; nhân viên chỉ tự báo 'đã đi làm lại'. Đặt tạm vắng không tự chuyển khách.
 fastify.post('/staff/availability/:id', { preHandler: staff }, async (req, reply) => {
   const db = fastify.mongo.db
   const body = req.body || {}
@@ -4406,6 +4512,7 @@ fastify.post('/staff/availability/:id', { preHandler: staff }, async (req, reply
 })
 
 // Dữ liệu cũ: nhân viên đang có khách bị giữ hộ (returnToStaffId) chắc chắn đang nghỉ phép -> đánh dấu tạm vắng một lần.
+// [Công dụng] Chạy khi khởi động: nhân viên đang có khách bị giữ hộ chắc chắn đang nghỉ phép -> đánh dấu tạm vắng (dữ liệu cũ).
 async function migrateAvailability() {
   try {
     const db = fastify.mongo.db
@@ -4424,6 +4531,7 @@ async function migrateAvailability() {
 
 // Chuyển dữ liệu cũ (nhân viên phụ theo từng khách) lên cấp nhân viên. Chạy lại nhiều lần vẫn an toàn:
 // nhân viên nào đã có backupStaffId thì bỏ qua; mỗi nhân viên lấy người phụ xuất hiện nhiều nhất trong các khách của họ.
+// [Công dụng] Chạy khi khởi động: chuyển dữ liệu cũ (nhân viên phụ theo từng khách) lên cấp nhân viên; chạy lại nhiều lần vẫn an toàn.
 async function migrateBackupToStaffLevel() {
   try {
     const db = fastify.mongo.db
@@ -4456,6 +4564,7 @@ async function migrateBackupToStaffLevel() {
   }
 }
 
+// [Công dụng] Tạo index tăng tốc truy vấn lịch sử và yêu cầu bàn giao.
 async function ensureHandoverIndexes() {
   try {
     await fastify.mongo.db.collection('handover_logs').createIndex({ customerId: 1, createdAt: -1 })
@@ -4467,6 +4576,7 @@ async function ensureHandoverIndexes() {
 
 
 // ================= CHẠY SERVER =================
+// [Công dụng] Khởi động server cổng 3000, chạy các migration/index và các tác vụ quét tự động (bảo hành, sinh nhật, vòng đời, nguy cơ rời bỏ) lặp lại mỗi 6 giờ.
 fastify.listen({ port: 3000, host: '0.0.0.0' }, err => {
   if (err) throw err
   console.log('CRM Cửa Hàng Điện Thoại đang chạy tại http://localhost:3000')

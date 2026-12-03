@@ -10,9 +10,9 @@ body.dashboard-body
 
   main.main-content
     header.topbar
-      .search-bar
+      form.search-bar(method="GET" action="/employees")
         i.fas.fa-search
-        input(type="text" placeholder="Tìm kiếm nhanh...")
+        input(type="text" name="keyword" value=searchKeyword placeholder="Tìm theo mã NV, tên, SĐT, email..." maxlength="100" autocomplete="off")
 
       .user-info
         span.welcome Xin chào,
@@ -36,6 +36,15 @@ body.dashboard-body
           .employee-summary
             span Tổng số nhân viên:
               strong= totalCount
+            if searchKeyword
+              span(style="margin-left:16px;")
+                | Kết quả cho "
+                strong= searchKeyword
+                | ":
+                strong(style="margin-left:4px;")= resultCount
+              a(href="/employees" style="margin-left:12px; color:#6366f1; text-decoration:none; font-weight:600;")
+                i.fas.fa-xmark(style="margin-right:4px;")
+                | Xóa tìm kiếm
 
 
       .table-container
@@ -70,6 +79,6 @@ body.dashboard-body
                     a.btn-delete(href=`/employees/delete/${e._id}` onclick="return confirm('Xóa hồ sơ nhân viên này?')") Xóa
             else
               tr
-                td(colspan="8" style="text-align:center; color:#9ca3af; padding: 24px;") Chưa có nhân viên nào
+                td(colspan="8" style="text-align:center; color:#9ca3af; padding: 24px;")= searchKeyword ? `Không tìm thấy nhân viên nào khớp với "${searchKeyword}"` : 'Chưa có nhân viên nào'
 
   include _script.pug

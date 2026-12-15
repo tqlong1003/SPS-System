@@ -76,7 +76,7 @@ body.dashboard-body
                   td
                     a.btn-edit(href=`/employees/detail/${e._id}` title="Xem chi tiết nhân viên") Chi tiết
                     a.btn-edit(href=`/employees/edit/${e._id}`) Sửa
-                    a.btn-delete(href=`/employees/delete/${e._id}` onclick="return confirm('Xóa hồ sơ nhân viên này?')") Xóa
+                    a.btn-delete(href=`/employees/delete/${e._id}` onclick="return confirm('Xóa nhân viên này và tài khoản đăng nhập liên kết?')") Xóa
             else
               tr
                 td(colspan="8" style="text-align:center; color:#9ca3af; padding: 24px;")= searchKeyword ? `Không tìm thấy nhân viên nào khớp với "${searchKeyword}"` : 'Chưa có nhân viên nào'

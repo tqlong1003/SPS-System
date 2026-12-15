@@ -24,6 +24,9 @@ html
             i.fas.fa-user-pen
             h2 Cập nhật tài khoản: #{account.username}
 
+          if error
+            p.alert-error= error
+
           form(method="POST" action=`/accounts/edit/${account._id}`)
             .form-group
               label Họ và tên
@@ -31,6 +34,21 @@ html
             .form-group
               label Số điện thoại
               input(name="phone" value=account.phone)
+            if canEditCredentials
+              .form-group
+                label Tên đăng nhập
+                input(name="username" value=account.username required minlength="3" autocomplete="off")
+              .form-group
+                label Mật khẩu mới (để trống nếu không đổi)
+                input(type="password" name="newPassword" minlength="6" autocomplete="new-password" placeholder="Ít nhất 6 ký tự")
+              .form-group
+                label Nhập lại mật khẩu mới
+                input(type="password" name="confirmPassword" minlength="6" autocomplete="new-password")
+              small(style="color:#888; display:block; margin: -8px 0 16px;") Sau khi đổi, người dùng đăng nhập bằng tên đăng nhập / mật khẩu mới.
+            else
+              .form-group
+                label Tên đăng nhập
+                input(type="text" value=account.username disabled)
             .form-group
               label Vai trò (không thể thay đổi)
               input(type="text" value=(roleLabels[account.role] || 'Không xác định') disabled)

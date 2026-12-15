@@ -4,6 +4,39 @@ html
     title Sửa đơn hàng - PhoneShop CRM
     link(rel="stylesheet", href="/public/style.css")
     link(rel="stylesheet", href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.0.0/css/all.min.css")
+    style.
+      .order-item-row {
+        display: grid;
+        grid-template-columns: 2fr 1fr auto;
+        gap: 12px;
+        align-items: center;
+        margin-bottom: 10px;
+      }
+      .order-item-row select, .order-item-row input {
+        margin: 0;
+      }
+      .order-item-row .row-warning {
+        grid-column: 1 / -1;
+        margin: -4px 0 0;
+        font-size: 0.85rem;
+        font-weight: 600;
+        color: #b91c1c;
+        display: none;
+      }
+      .order-item-row.has-warning select,
+      .order-item-row.has-warning input {
+        border-color: #dc2626;
+      }
+      .order-item-remove {
+        background: #fee2e2;
+        color: #b91c1c;
+        border: none;
+        border-radius: 8px;
+        width: 40px;
+        height: 40px;
+        cursor: pointer;
+        font-weight: 700;
+      }
   body.dashboard-body
     include sidebar.pug
     main.main-content
@@ -22,21 +55,8 @@ html
             i.fas.fa-pen
             h2 Cập nhật đơn hàng #{order.orderCode}
 
-          div(style="margin-bottom: 16px; padding: 12px 14px; border-radius: 10px; background: #f0f9ff; color: #1d4ed8; font-size: 0.9rem;")
-            i.fas.fa-circle-info(style="margin-right: 6px;")
-            | Danh sách sản phẩm trong đơn không thể chỉnh sửa để tránh sai lệch tồn kho. Nếu cần đổi sản phẩm, hãy hủy đơn (tự hoàn kho) và tạo đơn mới.
-
-          .table-container(style="margin-bottom: 20px;")
-            table
-              thead
-                tr
-                  th Sản phẩm
-                  th SL
-              tbody
-                each i in order.items
-                  tr
-                    td= i.productName
-                    td= i.quantity
+          if error
+            p.alert-error= error
 
           form(method="POST" action=`/orders/edit/${order._id}`)
             .form-group
@@ -44,12 +64,22 @@ html
               select(name="customerId" required)
                 each c in customers
                   option(value=c._id selected=(order.customerId && order.customerId.toString() === c._id.toString()))= c.name
-            if user.role === 'admin'
-              .form-group
-                label Người phụ trách
-                select(name="assignedTo")
-                  each s in staffList
-                    option(value=s._id selected=(order.assignedTo && order.assignedTo.toString() === s._id.toString()))= s.name || s.username
+
+            .form-group
+              label Sản phẩm trong đơn
+              #orderItems
+                each row in (rows.length ? rows : [{ productId: '', quantity: 1 }])
+                  .order-item-row
+                    select(name="productId" required)
+                      option(value="") -- Chọn sản phẩm --
+                      each p in productOptions
+                        option(value=p.id selected=(p.id === row.productId))= `${p.name} (tối đa ${p.available})`
+                    input(type="number" name="quantity" min="1" value=row.quantity required)
+                    button.order-item-remove(type="button" title="Xóa dòng") ×
+              button#addRow.btn-cancel(type="button" style="margin-top: 4px;")
+                i.fas.fa-plus
+                |  Thêm sản phẩm khác
+
             .form-group
               label Ghi chú
               input(name="note" value=order.note)
@@ -59,3 +89,19 @@ html
               a.btn-cancel(href="/orders") Hủy
 
     include _script.pug
+    script.
+      (function () {
+        var box = document.getElementById('orderItems')
+        if (!box) return
+        var template = box.querySelector('.order-item-row').cloneNode(true)
+        document.getElementById('addRow').addEventListener('click', function () {
+          var row = template.cloneNode(true)
+          row.querySelector('select').selectedIndex = 0
+          row.querySelector('input').value = 1
+          box.appendChild(row)
+        })
+        box.addEventListener('click', function (e) {
+          var btn = e.target.closest('.order-item-remove')
+          if (btn && box.querySelectorAll('.order-item-row').length > 1) btn.closest('.order-item-row').remove()
+        })
+      })()

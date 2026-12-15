@@ -59,7 +59,6 @@ html
                         a.btn-edit(href=`/orders/confirm/${o._id}`, style="background:#137333; margin-left:5px;", onclick="return confirm('Xác nhận đơn hàng này?')") Xác nhận đơn hàng
                       if o.status === 'confirmed'
                         a.btn-edit(href=`/warranties/add?orderId=${o._id}`, style="background:#1d4ed8; margin-left:5px;") Tạo bảo hành
-                      a.btn-delete(href=`/orders/delete/${o._id}`, onclick="return confirm('Xóa đơn hàng này?')", style="margin-left: 5px;") Xóa
               else
                 tr
                   td(colspan="6", style="text-align: center; padding: 20px;")= searchKeyword ? 'Không tìm thấy đơn hàng phù hợp' : 'Chưa có đơn hàng nào'

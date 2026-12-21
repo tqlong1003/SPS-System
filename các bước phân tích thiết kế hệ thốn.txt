@@ -1,0 +1,70 @@
+I, các bước phân tích thiết kế hệ thống:
+B1. Đi khảo sát tại cửa hàng điện thoại
+- hầu như cửa hàng đều không sử dụng hệ thống CRM để lưu trữ và chăm sóc KH
+
+
+b2:Phân tích yêu cầu hệ thống
++, yêu cầu chức năng : Quản lý thông tin KH , QUẢN lý thông tin NV,Bàn giao , Nhắc lịch CS
+Thông báo , Khiếu nại , Phiếu bảo hành ,....
+
+
+b3:phân tích nghiệp vụ và mô hình hóa hệ thống:
++,xác định các tác nhân (Actor):admin , nhân viên(user) , Khách hàng (customers)
++, xác định các chức năng: ....
++, xây dựng biểu đồ usecase : mô tả luồng hoạt động của từng chức năng.
++,Biểu đồ activity: Mô tả trình tự các bước xử lý của một quy trình hoặc chức năng trong hệ thống.
+
+
+b4: thiết kế csdl
+Hệ thống tự sinh khi thao tác trên hệ thống 
+
+b5 : thiết kế kiến trúc hệ thống :
+Xác định hệ thống được xây dựng bằng công nghệ nào và các thành phần phối hợp với nhau ra sao.
+
+
+b6: Thiết kế giao diện người dùng 
+
+
+b7:Lập trình, kiểm thử và triển khai
+
+
+II, TÓM TẮT CÁC FOLDER trong hệ thống :
+1, server.js là file chạy chính (node server.js).
+Nó chỉ nạp các chức năng theo thứ tự, bật server ở cổng 3000
+và chạy các tác vụ quét tự động mỗi 6 giờ (nhắc bảo hành, sinh nhật, 
+vòng đời khách, nguy cơ rời bỏ).
+
+2,app.js tạo đối tượng Fastify và đăng ký các plugin: đọc form, 
+cookie, upload file, JWT, kết nối MongoDB, Pug, file tĩnh. 
+Mọi file khác lấy fastify từ đây. Muốn đổi cổng DB hay secret JWT thì sửa ở file này.
+
+3,chuc_nang/ chứa các trang web và API, mỗi file một chức năng.
+ Ví dụ orders.js có /orders, /orders/add, /orders/edit/:id. 
+ Khi muốn sửa một trang thì bạn tìm ở đây trước.
+
+4.nghiep_vu/ chứa phần logic dùng chung cho nhiều trang. 
+Ví dụ reminders.js tạo nhắc lịch tự động, handover.js xử lý bàn giao khách, inventory.
+js trừ/cộng tồn kho. Khác với chuc_nang, nó không có đường dẫn URL riêng.
+
+5,tien_ich/ chứa các hàm nhỏ, độc lập, không đụng database. 
+Ví dụ định dạng ngày, cộng tháng, chuẩn hóa ObjectId, tạo regex tìm kiếm.
+
+6.trung_gian/ chứa các bước kiểm tra chạy trước khi vào trang. 
+Đó là xacThuc (đã đăng nhập chưa), laAdmin, chiNhanVien, chiKhachHang.
+ Nhờ đó khách hàng không vào được trang nhân viên.
+
+ 7.hook_dung_chung/ chứa đoạn code chạy với mọi trang.
+  Nó tự nạp các số liệu hiển thị ở menu như huy hiệu thông báo chưa đọc,
+   số yêu cầu bàn giao chờ duyệt, việc hôm nay.
+   Nhờ vậy bạn không phải truyền các biến này ở từng route.
+
+   8,cau_hinh/ chứa các hằng số như danh sách hãng và loại sản phẩm,
+    lịch chăm sóc sau bán, vai trò, ngưỡng sắp hết hàng.
+    Muốn thêm một hãng điện thoại thì sửa ở đây.
+
+    9.import_files/ là nơi lưu bản gốc các file Excel mà admin đã dùng để nhập sản phẩm.
+     Trang "Lịch sử nhập" dùng chúng để cho tải lại. Hiện thư mục này đang trống.
+
+
+10,views/ chứa các file giao diện .pug, và public/ chứa file tĩnh như style.css.
+ Hai tên này cố định theo cấu hình plugin.

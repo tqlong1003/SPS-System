@@ -1,28 +1,22 @@
 {
-  "name": "baocaobe",
+  "name": "phoneshop-crm",
   "version": "1.0.0",
-  "description": "",
-  "main": "server.js",
+  "private": true,
   "scripts": {
-    "start": "node server.js",
-    "test": "echo \"Error: no test specified\" && exit 1"
+    "start": "node server.js"
   },
-  "keywords": [],
-  "author": "",
-  "license": "ISC",
-  "type": "commonjs",
   "dependencies": {
-    "@fastify/cookie": "^11.0.2",
-    "@fastify/formbody": "^8.0.2",
-    "@fastify/jwt": "^10.0.0",
-    "@fastify/mongodb": "^10.0.0",
-    "@fastify/multipart": "^10.1.8",
-    "@fastify/static": "^9.0.0",
-    "@fastify/view": "^11.1.1",
+    "@fastify/cookie": "^11.1.6",
+    "@fastify/formbody": "^9.0.2",
+    "@fastify/jwt": "^10.2.9",
+    "@fastify/mongodb": "^10.0.2",
+    "@fastify/multipart": "^10.1.10",
+    "@fastify/static": "^11.0.0",
+    "@fastify/view": "^12.0.1",
     "bcrypt": "^6.0.0",
-    "ejs": "^5.0.2",
     "exceljs": "^4.4.0",
-    "fastify": "^5.8.4",
+    "fastify": "^5.12.10",
+    "mongodb": "^7.10.1",
     "pug": "^3.0.4"
   }
 }

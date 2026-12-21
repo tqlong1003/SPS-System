@@ -1,11 +1,12 @@
 // Đọc file Excel (.xlsx) chứa danh sách sản phẩm và chuẩn hóa thành các dòng dữ liệu hợp lệ.
-// Module này KHÔNG đụng tới database: chỉ đọc + kiểm tra dữ liệu, việc ghi DB do server.js làm.
+// Module này KHÔNG đụng tới database: chỉ đọc + kiểm tra dữ liệu, việc ghi DB do chuc_nang/product_import.js làm.
+//sử dụng require() để import (nạp) các module từ những file khác nhau vào một file JavaScript hiện tại
 const ExcelJS = require('exceljs')
 
-const MAX_ROWS = 2000
+const { SO_DONG_TOI_DA } = require('../cau_hinh/quy_dinh')
 
 // Bỏ dấu, hạ chữ thường, bỏ ký tự đặc biệt: "Bảo hành (tháng)" -> "baohanhthang"
-function norm(value) {
+function chuanHoa(value) {
   return String(value === undefined || value === null ? '' : value)
     .normalize('NFD')
     .replace(/[̀-ͯ]/g, '')
@@ -14,8 +15,8 @@ function norm(value) {
     .replace(/[^a-z0-9]/g, '')
 }
 
-// Tên cột chấp nhận cho từng trường (đã chuẩn hóa bằng norm)
-const COLUMN_ALIASES = {
+// Tên cột chấp nhận cho từng trường (đã chuẩn hóa bằng chuanHoa)
+const TEN_COT_CHAP_NHAN = {
   name: ['tensanpham', 'tensp', 'ten', 'name'],
   brand: ['hang', 'thuonghieu', 'brand'],
   category: ['danhmuc', 'category'],
@@ -26,7 +27,7 @@ const COLUMN_ALIASES = {
 }
 
 // Giá trị 1 ô -> chuỗi (xử lý ô công thức, rich text, hyperlink, ngày...)
-function cellText(cell) {
+function layChuoiO(cell) {
   let v = cell ? cell.value : null
   if (v === null || v === undefined) return ''
   if (typeof v === 'object' && !(v instanceof Date)) {
@@ -41,13 +42,13 @@ function cellText(cell) {
 }
 
 // Tìm giá trị hợp lệ trong danh sách, không phân biệt hoa/thường và dấu. Trả về giá trị chuẩn hoặc null.
-function matchOption(text, options) {
-  const key = norm(text)
-  return options.find(opt => norm(opt) === key) || null
+function khopLuaChon(text, options) {
+  const key = chuanHoa(text)
+  return options.find(opt => chuanHoa(opt) === key) || null
 }
 
 // Số nguyên không âm từ chuỗi; trả về null nếu không hợp lệ
-function parseWholeNumber(text) {
+function docSoNguyenKhongAm(text) {
   const n = Number(String(text).replace(',', '.'))
   return Number.isInteger(n) && n >= 0 ? n : null
 }
@@ -55,7 +56,7 @@ function parseWholeNumber(text) {
 // Đọc workbook từ buffer.
 // options: { brands, categories, types } = danh sách giá trị hợp lệ của hệ thống.
 // Trả về { rows: [{ rowNumber, data }], errors: [{ rowNumber, message }], totalRows, fatal }
-async function parseProductsWorkbook(buffer, options) {
+async function docFileExcelSanPham(buffer, options) {
   const { brands, categories, types } = options
   const workbook = new ExcelJS.Workbook()
   await workbook.xlsx.load(buffer)
@@ -69,8 +70,8 @@ async function parseProductsWorkbook(buffer, options) {
   for (let r = 1; r <= Math.min(5, sheet.rowCount); r++) {
     const found = {}
     sheet.getRow(r).eachCell({ includeEmpty: false }, (cell, colNumber) => {
-      const key = norm(cellText(cell))
-      for (const [field, aliases] of Object.entries(COLUMN_ALIASES)) {
+      const key = chuanHoa(layChuoiO(cell))
+      for (const [field, aliases] of Object.entries(TEN_COT_CHAP_NHAN)) {
         if (!(field in found) && aliases.includes(key)) found[field] = colNumber
       }
     })
@@ -91,16 +92,16 @@ async function parseProductsWorkbook(buffer, options) {
 
   for (let r = headerRowNumber + 1; r <= lastRow; r++) {
     const row = sheet.getRow(r)
-    const get = field => (field in columns ? cellText(row.getCell(columns[field])) : '')
+    const get = field => (field in columns ? layChuoiO(row.getCell(columns[field])) : '')
 
     const raw = {}
-    for (const field of Object.keys(COLUMN_ALIASES)) raw[field] = get(field)
+    for (const field of Object.keys(TEN_COT_CHAP_NHAN)) raw[field] = get(field)
     // Bỏ qua dòng trống hoàn toàn
     if (Object.values(raw).every(v => v === '')) continue
 
     totalRows++
-    if (totalRows > MAX_ROWS) {
-      return { rows, errors, totalRows: MAX_ROWS, fatal: `File có quá ${MAX_ROWS} dòng dữ liệu. Vui lòng tách thành nhiều file.` }
+    if (totalRows > SO_DONG_TOI_DA) {
+      return { rows, errors, totalRows: SO_DONG_TOI_DA, fatal: `File có quá ${SO_DONG_TOI_DA} dòng dữ liệu. Vui lòng tách thành nhiều file.` }
     }
 
     if (!raw.name) {
@@ -111,28 +112,28 @@ async function parseProductsWorkbook(buffer, options) {
     const data = { name: raw.name }
     let rowError = ''
 
-    if (raw.brand) data.brand = matchOption(raw.brand, brands) || 'Khác'
+    if (raw.brand) data.brand = khopLuaChon(raw.brand, brands) || 'Khác'
 
     if (raw.category) {
-      const category = matchOption(raw.category, categories)
+      const category = khopLuaChon(raw.category, categories)
       if (!category) rowError = `Danh mục "${raw.category}" không hợp lệ (chọn: ${categories.join(', ')})`
       else data.category = category
     }
 
     if (!rowError && raw.productType) {
-      const type = matchOption(raw.productType, types)
+      const type = khopLuaChon(raw.productType, types)
       if (!type) rowError = `Loại "${raw.productType}" không hợp lệ (chọn: ${types.join(', ')})`
       else data.productType = type
     }
 
     if (!rowError && raw.stockQty !== '') {
-      const stock = parseWholeNumber(raw.stockQty)
+      const stock = docSoNguyenKhongAm(raw.stockQty)
       if (stock === null) rowError = `Tồn kho "${raw.stockQty}" phải là số nguyên từ 0 trở lên`
       else data.stockQty = stock
     }
 
     if (!rowError && raw.warrantyMonths !== '') {
-      const months = parseWholeNumber(raw.warrantyMonths)
+      const months = docSoNguyenKhongAm(raw.warrantyMonths)
       if (months === null) rowError = `Bảo hành "${raw.warrantyMonths}" phải là số tháng nguyên từ 0 trở lên`
       else data.warrantyMonths = months
     }
@@ -147,7 +148,7 @@ async function parseProductsWorkbook(buffer, options) {
 }
 
 // File mẫu để người dùng tải về điền dữ liệu
-async function buildProductTemplate({ brands, categories, types }) {
+async function taoFileMauSanPham({ brands, categories, types }) {
   const workbook = new ExcelJS.Workbook()
   const sheet = workbook.addWorksheet('Sản phẩm')
   sheet.columns = [
@@ -183,4 +184,6 @@ async function buildProductTemplate({ brands, categories, types }) {
   return workbook.xlsx.writeBuffer()
 }
 
-module.exports = { parseProductsWorkbook, buildProductTemplate, MAX_ROWS }
+//xuất hàm và biến từ file JavaScript hiện tại ra bên ngoài, để những file khác trong dự án CRM có thể sử dụng chúng thông qua require().
+
+module.exports = { docFileExcelSanPham, taoFileMauSanPham, SO_DONG_TOI_DA }

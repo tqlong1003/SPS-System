@@ -67,9 +67,13 @@ fastify.get('/warranties/add', { preHandler: yeuCauNhanVien }, async (req, reply
   let availableItems = []
   let warrantiedItems = []
   if (order) {
+    //Tìm các phiếu bảo hành đã có của đơn này
     const existing = await fastify.mongo.db.collection('warranties')
       .find({ orderId: order._id }, { projection: { productId: 1 } }).toArray()
+      //Gom ID các sản phẩm đã có phiếu
     const warrantiedIds = new Set(existing.filter(w => w.productId).map(w => String(w.productId)))
+    //Chia sản phẩm trong đơn thành 2 nhóm (đây là chỗ loại bỏ) 
+    //Dấu ! nghĩa là chỉ giữ lại sản phẩm chưa có phiếu
     const items = order.items || []
     availableItems = items.filter(i => i.productId && !warrantiedIds.has(String(i.productId)))
     warrantiedItems = items.filter(i => i.productId && warrantiedIds.has(String(i.productId)))
